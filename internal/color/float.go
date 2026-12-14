@@ -17,9 +17,9 @@ func ScaleFloat(c RGBFloat, k float64) RGBFloat {
 func MixFloat(a, b RGBFloat, k float64) RGBFloat {
 	k = math.Max(0, math.Min(1, k))
 	return RGBFloat{
-		a[0] + (b[0]-a[0])*k,
-		a[1] + (b[1]-a[1])*k,
-		a[2] + (b[2]-a[2])*k,
+		a[0] + float64((b[0]-a[0])*k),
+		a[1] + float64((b[1]-a[1])*k),
+		a[2] + float64((b[2]-a[2])*k),
 	}
 }
 

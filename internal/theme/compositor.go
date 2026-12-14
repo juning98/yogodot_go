@@ -336,9 +336,11 @@ func kbRows(cols []color.RGB) KBAnim {
 func kbRowsMove(cols []color.RGB, speed float64) KBAnim {
 	return func(t float64) frame.LEDs {
 		return eachKey(func(r, c int) color.RGB {
-			x := math.Mod(float64(r)/5+t*speed, 1) // JS 是裸的 %1，没有 +1/-1 那一步
+			// 乘积外包一层 float64()：arm64（Apple Silicon）会把 a*b+c 融合成一条 FMA，
+			// 少一次舍入，颜色就和 JS 差 1。显式转换按 Go 规范强制先舍入。
+			x := math.Mod(float64(r)/5+float64(t*speed), 1) // JS 是裸的 %1，没有 +1/-1 那一步
 			i := int(math.Min(float64(len(cols)-2), math.Floor(x*float64(len(cols)-1))))
-			k := x*float64(len(cols)-1) - float64(i)
+			k := float64(x*float64(len(cols)-1)) - float64(i)
 			return fullExact(color.Mix(cols[i], cols[i+1], k))
 		})
 	}

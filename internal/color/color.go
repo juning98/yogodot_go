@@ -198,10 +198,11 @@ func Mix(a, b RGB, k float64) RGB {
 	if k >= 1 {
 		return b
 	}
+	// 乘积外包 float64()：防止 arm64 融合成 FMA，保持与 JS 逐位一致
 	return FromFloat([3]float64{
-		float64(a[0]) + (float64(b[0])-float64(a[0]))*k,
-		float64(a[1]) + (float64(b[1])-float64(a[1]))*k,
-		float64(a[2]) + (float64(b[2])-float64(a[2]))*k,
+		float64(a[0]) + float64((float64(b[0])-float64(a[0]))*k),
+		float64(a[1]) + float64((float64(b[1])-float64(a[1]))*k),
+		float64(a[2]) + float64((float64(b[2])-float64(a[2]))*k),
 	})
 }
 
