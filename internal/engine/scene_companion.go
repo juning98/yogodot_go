@@ -40,6 +40,10 @@ var compShape = map[string][frame.DotRows]string{
 	"opencode": {
 		"bbbbbb", "b....b", "bp...b", "b.p..b", "bp.p.b", "bbbbbb",
 	},
+	// DeepSeek：鲸，取自 DeepSeek 主题的点阵 —— 尾鳍、眼睛、胸鳍三件识别物
+	"deepseek": {
+		"...b.b", "..bbb.", ".bbbb.", "bebbb.", "bbbbb.", ".bbb..",
+	},
 	// 兜底（一切不认识的工具）：一颗宝石 —— 菱形切面轮廓 + 暗核。
 	// 轮廓格跑圈是一整圈闭合路径，涟漪从暗核位置荡开，六种状态动效直接套用。
 	"generic": {
@@ -52,7 +56,11 @@ var BuiltinShapeNames = map[string]string{
 	"claude-code": "Claude Code",
 	"codex":       "Codex",
 	"opencode":    "OpenCode",
+	"deepseek":    "DeepSeek 鲸",
 }
+
+// BuiltinShapeOrder 是页面展示内置形状的固定顺序（宝石 generic 不在其中）。
+var BuiltinShapeOrder = []string{"claude-code", "codex", "opencode", "deepseek"}
 
 // BuiltinShapes 返回内置工具形状（id → 6×6 字符画），供页面展示与校验。
 func BuiltinShapes() map[string][frame.DotRows]string {
@@ -129,6 +137,50 @@ type CompanionScene struct {
 
 	// idleAgent 是空闲时显示的工具形状；"" / "auto" = 跟随最近会话。
 	idleAgent atomic.Value // string
+
+	// faces 是用户绑定的「工具 → 形状」（map[string]string，整体替换）。
+	faces atomic.Value
+
+	// focus 是旋钮选中的会话：期限内点阵显示它，而不是优先级最高的那个。
+	focus atomic.Value // compFocus
+}
+
+type compFocus struct {
+	key   string
+	until time.Time
+}
+
+// SetFaces 设置「工具 → 形状」绑定。传入的 map 之后不能再改。
+func (c *CompanionScene) SetFaces(faces map[string]string) { c.faces.Store(faces) }
+
+// FaceFor 返回某个工具实际显示的形状 id：有绑定用绑定，否则用工具自己的。
+func (c *CompanionScene) FaceFor(agentID string) string {
+	if m, _ := c.faces.Load().(map[string]string); m != nil {
+		if f := m[agentID]; f != "" {
+			return f
+		}
+	}
+	return agentID
+}
+
+// SetFocus 让点阵在 d 之内显示会话 key（旋钮选择）；key 为空表示取消。
+func (c *CompanionScene) SetFocus(key string, d time.Duration) {
+	c.focus.Store(compFocus{key: key, until: time.Now().Add(d)})
+}
+
+// focused 返回仍在期限内、且还存在的那个被选中会话。
+func (c *CompanionScene) focused() *agent.Session {
+	f, _ := c.focus.Load().(compFocus)
+	if f.key == "" || time.Now().After(f.until) {
+		return nil
+	}
+	for _, s := range c.Store.Snapshot().Sessions {
+		if s.Key == f.key {
+			s := s
+			return &s
+		}
+	}
+	return nil
 }
 
 // SetKeys 换背光透传源（主题场景被重建时调用）。
@@ -154,14 +206,23 @@ func (c *CompanionScene) Name() string { return "companion" }
 // resolve 算出"现在该显示谁、什么状态"，含完成/出错的 6 秒停留回退
 // 和空闲时的用户指定形状。
 func (c *CompanionScene) resolve() (name string, st agent.State) {
-	topSnapshot := c.Store.Top()
 	st = agent.StateIdle
 	name = "generic"
 
+	// 旋钮正选着某个会话：直接显示它，不做完成/出错的回退
+	if sel := c.focused(); sel != nil {
+		name = c.FaceFor(sel.Agent)
+		if _, ok := compCellsByName[name]; !ok {
+			name = "generic"
+		}
+		return name, sel.State
+	}
+
+	topSnapshot := c.Store.Top()
 	if topSnapshot != nil {
 		top := *topSnapshot
 		st = top.State
-		name = top.Agent
+		name = c.FaceFor(top.Agent)
 		// 完成/出错演 6 秒后退回空闲：不让一次成功永远占着屏幕
 		if st == agent.StateDone || st == agent.StateError {
 			sig := top.SessionID + string(st) + itoa(top.EventAt)
@@ -290,6 +351,10 @@ func compIdle(name string, c compCells, col color.RGBFloat, t float64) frame.Gri
 	case "claude-code":
 		if math.Mod(t, 6.4) < 0.28 {
 			eyeBr = 0 // 眨眼：眼睛熄一下
+		}
+	case "deepseek":
+		if math.Mod(t, 3.4) > 3.28 {
+			eyeBr = 0 // 鲸眨眼，节奏与 DeepSeek 主题一致
 		}
 	case "codex":
 		if math.Mod(t, 1.25) < 0.42 {

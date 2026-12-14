@@ -136,7 +136,7 @@ type Controller struct {
 	stopOnce    sync.Once
 	generation  atomic.Uint64
 	appliedMode *Mode // 仅设备工作循环读写
-
+	restoreBL   proto.Patch
 }
 
 // packetGap 是同一帧内包与包之间的空隙。

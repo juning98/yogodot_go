@@ -50,8 +50,8 @@ exe 没有代码签名证书就会这样，并非报毒。展开「更多信息�
 
 ## Coding 伴侣
 
-点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Codex / OpenCode
-三张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
+点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Codex / OpenCode /
+DeepSeek 鲸四张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
 
 | 状态 | 颜色 | 动效 |
 |---|---|---|
@@ -75,6 +75,22 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 适配器**通用、不绑厂商**：只认事件名，`--agent` 只是给会话命名的自由字符串。
 不在表里的工具照样能接 —— 协议是开放的 `POST /api/events`。
 
+**形状绑定**：「Coding 伴侣」页的「形状绑定」里，可以给每个工具挑一张脸，和谁在跑无关
+—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 保持螃蟹。绑定存在 `settings.json` 的
+`companion_faces` 里。
+
+**旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成 F18 / F19 / F20。
+
+- 转动：在**等你处理**的会话（等你授权 / 等你补充 / 出错）之间切换，点阵屏显示选中的那个；
+  第一次转先选最该处理的，不在伴侣场景时自动切过去
+- 按下：跳到选中会话所在的应用 —— Claude Code 桌面版用
+  `claude://code/continue?session=<会话 id>`，Codex 桌面版用 `codex://threads/<线程 id>`；
+  没选就跳最该处理的那个
+
+热键用系统的全局热键接口注册，只认这三个键，不需要「输入监控」或「辅助功能」授权；
+控制台「Coding 伴侣」页底部的三个按钮、`POST /api/knob` 效果相同。
+Codex 要发授权事件，hook 里需要挂上 `PermissionRequest`。
+
 三条硬规则（有测试盯着）：
 
 1. **绝不阻塞工具** —— 超时 350ms、失败重试一次、任何错误吞掉、永远 exit 0
@@ -88,8 +104,12 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 
 ![键盘页：背光来源与原厂灯效库](docs/img/console-keyboard.png)
 
-「键盘」页的两个关键选择：
+「键盘」页的关键选择：
 
+- **只控制点阵屏**：打开后 yogod 只管点阵屏，背光、宏和按键全按官方 HUB 里的设置走 ——
+  不写背光配置、不推背光帧，番茄钟、锁屏、离开、低电量也不碰背光。菜单栏菜单里也有这一项。
+  第一次启动时 yogod 会把键盘原配置存成 `config.bak`；打开这一项时如果背光还停在
+  yogod 留下的逐键推流模式，就用它把背光字段写回去。
 - **背光来源**：主题配色（逐键推流，和点阵成套）或原厂灯效（固件驱动，零推帧）。
 - **动态 / 静态**：静态 = 点阵和背光都定格，最省电。
 
@@ -186,12 +206,13 @@ POST /api/scene            {id}                  切场景（theme/pomodoro/comp
 POST /api/theme            {id, dynamic}         切主题
 POST /api/pattern          {id}                  图案单选（空串还原）
 POST /api/brightness       {dot, keys}           亮度（只压设备，不压预览）
-POST /api/keyboard         {id}                  原厂灯效（-1 = 主题配色）
+POST /api/keyboard         {id}                  原厂灯效（-1 = 主题配色，-2 = 只控制点阵屏）
+POST /api/knob             {action}              旋钮：prev / next / press
 POST /api/pomodoro         {action, preset?}     start/pause/skip/reset
 POST /api/events           伴侣标准事件（GET = SSE 帧与状态流）
 GET  /api/sessions         会话列表
 POST /api/sessions         清会话
-GET/POST /api/settings     配置（输出开关/校准/熄屏/推帧档位/输入保护/空闲形状）
+GET/POST /api/settings     配置（输出开关/校准/熄屏/推帧档位/输入保护/空闲形状/形状绑定）
 ```
 
 `/kb/*` 保留了一套兼容层（`status` / `power` / `readcfg` / `config` / `dotmode` /

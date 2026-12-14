@@ -12,9 +12,12 @@ import (
 
 // Mode 描述两路输出的目标模式。关闭时写一次黑帧，随后停止该路刷新。
 // Effect=-1 表示软件键盘配色；其它值是固件效果号。
+// KeysOwn 表示背光完全归键盘自己（见 EffectKeyboardOwn）：此时 Keys 恒为 false，
+// 但不写黑帧、不写背光配置。
 type Mode struct {
 	Matrix     bool
 	Keys       bool
+	KeysOwn    bool
 	Effect     int
 	Light      color.RGB
 	Brightness byte
@@ -27,6 +30,10 @@ func (m Mode) Patch() proto.Patch {
 	p[proto.OffDotMode] = proto.DotModeCustom
 	p[proto.OffDotBright] = 90
 	p[proto.OffDotSpeed] = 3
+	if m.KeysOwn {
+		// 背光字段一个都不碰：配置读改写时原样保留用户在 HUB 里设的灯效
+		return p
+	}
 	p[proto.OffBLMode], p[proto.OffBLBright] = proto.BLModeStream, 90
 	p[proto.OffBLColorful] = 0
 	if m.Effect >= 0 {
@@ -166,7 +173,7 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 				return err
 			}
 		}
-		if !m.Keys && (configChanged || previous.Keys) {
+		if !m.Keys && !m.KeysOwn && (configChanged || previous.Keys) {
 			if err := c.writeKeys(ctx, frame.Keys{}); err != nil {
 				return err
 			}
@@ -177,9 +184,42 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 				return err
 			}
 		}
+		// 刚把背光交还给键盘（含启动、重连、唤醒后第一次应用）：
+		// 背光还停在逐键推流模式（yogod 自己留下的）时，用备份把背光字段写回去；
+		// 然后退出推流一次，键盘回到自己配置里的灯效。之后就再不碰背光。
+		if m.KeysOwn && (previous == nil || !previous.KeysOwn) {
+			if restore := c.backlightRestore(); len(restore) > 0 {
+				cfg, err := c.readConfig(ctx)
+				if err != nil {
+					return err
+				}
+				if cfg.BLMode() == proto.BLModeStream {
+					if _, err := c.patchConfig(ctx, restore); err != nil {
+						return err
+					}
+				}
+			}
+			if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), false); err != nil {
+				return err
+			}
+		}
 		c.appliedMode = &m
 		return nil
 	})
+}
+
+// SetBacklightRestore 设置「背光归键盘自己」时用来还原背光的字段（来自键盘原配置备份）。
+// 只在键盘背光停在逐键推流模式时才写，见 ApplyMode。
+func (c *Controller) SetBacklightRestore(p proto.Patch) {
+	c.mu.Lock()
+	c.restoreBL = maps.Clone(p)
+	c.mu.Unlock()
+}
+
+func (c *Controller) backlightRestore() proto.Patch {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.restoreBL
 }
 
 func (c *Controller) SendMatrix(ctx context.Context, m frame.Matrix) error {

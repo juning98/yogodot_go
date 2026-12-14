@@ -362,3 +362,49 @@ func TestCompanionIdleBreathesToWhite(t *testing.T) {
 		t.Fatal("空闲呼吸的呼气不该顶到纯白（呼吸幅度不能丢）")
 	}
 }
+
+// 形状绑定：codex 绑到 DeepSeek 鲸后，点阵显示鲸；解绑回到 Codex 自己的形状。
+func TestCompanionFaceBinding(t *testing.T) {
+	st := agent.NewStore()
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:t1", TurnID: "1", Agent: "codex", EventID: "e1"})
+	c := &CompanionScene{Store: st}
+	if name, _ := c.resolve(); name != "codex" {
+		t.Fatalf("未绑定时应显示 codex，实际 %s", name)
+	}
+	c.SetFaces(map[string]string{"codex": "deepseek"})
+	if name, _ := c.resolve(); name != "deepseek" {
+		t.Fatalf("绑定后应显示 deepseek，实际 %s", name)
+	}
+	c.SetFaces(map[string]string{"codex": "no-such-shape"})
+	if name, _ := c.resolve(); name != "generic" {
+		t.Fatalf("绑到不存在的形状应回落宝石，实际 %s", name)
+	}
+	if _, ok := BuiltinShapes()["deepseek"]; !ok {
+		t.Fatal("内置形状缺少 deepseek 鲸")
+	}
+}
+
+// 旋钮选中：期限内显示被选中的会话，而不是优先级最高的那个；取消后恢复。
+func TestCompanionKnobFocus(t *testing.T) {
+	st := agent.NewStore()
+	st.Apply(agent.Event{Name: agent.EvApprovalRequested, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e1", RequestID: "r1"})
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:b", TurnID: "1", Agent: "codex", EventID: "e2"})
+	c := &CompanionScene{Store: st}
+	if name, state := c.resolve(); name != "claude-code" || state != agent.StateWait {
+		t.Fatalf("默认应显示最该处理的会话，实际 %s/%s", name, state)
+	}
+	var codexKey string
+	for _, s := range st.Snapshot().Sessions {
+		if s.Agent == "codex" {
+			codexKey = s.Key
+		}
+	}
+	c.SetFocus(codexKey, time.Minute)
+	if name, state := c.resolve(); name != "codex" || state != agent.StateBusy {
+		t.Fatalf("选中后应显示 codex，实际 %s/%s", name, state)
+	}
+	c.SetFocus("", 0)
+	if name, _ := c.resolve(); name != "claude-code" {
+		t.Fatalf("取消选中后应回到默认，实际 %s", name)
+	}
+}

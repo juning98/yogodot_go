@@ -33,6 +33,9 @@ type Output struct {
 	DotCalib            bool
 	Enabled             Channels
 	Rate                device.RateTier
+	// KeysOwn：背光归键盘自己（device.EffectKeyboardOwn）。所有场景都只出点阵，
+	// 不渲染、不发送背光，熄屏策略也只作用于点阵。
+	KeysOwn bool
 }
 
 func DefaultOutput() Output {
@@ -163,6 +166,10 @@ func (e *Engine) Pump(ctx context.Context) error {
 		mode.Keys = mode.Keys && o.Enabled.Keys && o.KBBright > 0
 		if mode.Effect >= 0 {
 			mode.Brightness = byte(o.KBBright)
+		}
+		if o.KeysOwn {
+			mode.Keys, mode.KeysOwn = false, true
+			mode.Effect, mode.Light, mode.Brightness = -1, color.RGB{}, 0
 		}
 		if p != nil {
 			switch p.Action() {
@@ -390,7 +397,7 @@ func (e *Engine) Enabled() Channels {
 	o := e.output
 	c := o.Enabled
 	c.Matrix = c.Matrix && o.DotBright > 0
-	c.Keys = c.Keys && o.KBBright > 0
+	c.Keys = c.Keys && o.KBBright > 0 && !o.KeysOwn // 背光归键盘时兼容 API 也不能推背光
 	if e.scene != nil {
 		m := e.scene.Mode()
 		c.Matrix = c.Matrix && m.Matrix

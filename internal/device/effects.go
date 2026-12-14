@@ -47,6 +47,11 @@ var FirmwareEffects = []FirmwareEffect{
 	{0, "全灭", false},
 }
 
+// EffectKeyboardOwn 是「背光归键盘自己」：用户在官方 HUB 里设的灯效原样保留，
+// yogod 不写任何背光配置、不推背光帧、熄屏和低电量也不碰背光，只控制点阵屏。
+// 它不是固件效果号，所以取负值；-1 仍表示主题逐键配色。
+const EffectKeyboardOwn = -2
+
 // EffectByID 查一个灯效。
 func EffectByID(id int) (FirmwareEffect, bool) {
 	for _, e := range FirmwareEffects {

@@ -255,3 +255,77 @@ func TestFailedModeInvalidatesPreviousMode(t *testing.T) {
 		t.Fatal("old desired mode not restored")
 	}
 }
+
+// 背光归键盘自己：用户在 HUB 里设的背光配置一个字节都不能动，也不能推背光帧；
+// 进入时只退出一次逐键推流，之后开关点阵也不碰背光。
+func TestKeyboardOwnNeverTouchesBacklight(t *testing.T) {
+	c, f := fakeController(t)
+	ctx := context.Background()
+	user := map[int]byte{
+		proto.OffBLMode: 4, proto.OffBLBright: 55, proto.OffBLSpeed: 2, proto.OffBLColorful: 1,
+		proto.OffBLR: 10, proto.OffBLG: 20, proto.OffBLB: 30,
+	}
+	for off, v := range user {
+		f.cfg[off] = v
+	}
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	for _, m := range []Mode{mode, {KeysOwn: true, Effect: -1}, mode, mode} {
+		if err := c.ApplyMode(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for off, v := range user {
+		if f.cfg[off] != v {
+			t.Errorf("背光配置 offset %d 被改成 %d（原 %d）", off, f.cfg[off], v)
+		}
+	}
+	if f.cfg[proto.OffDotMode] != proto.DotModeCustom {
+		t.Fatal("点阵没有切到自定义推帧")
+	}
+	endLED := 0
+	for _, p := range f.packets {
+		switch p.Cmd {
+		case proto.CmdSyncLED:
+			t.Fatalf("推了背光帧：%+v", p)
+		case proto.CmdEndSyncLED:
+			endLED++
+		}
+	}
+	if endLED != 1 {
+		t.Fatalf("进入时应只退出一次逐键推流，实际 %d 次", endLED)
+	}
+	if _, ok := mode.Patch()[proto.OffBLMode]; ok {
+		t.Fatal("配置补丁里不该有背光字段")
+	}
+}
+
+// 进入「背光归键盘」时：背光停在逐键推流（yogod 留下的）就用备份写回；
+// 背光是用户自己设的模式时，即使有备份也一个字节都不动。
+func TestKeyboardOwnRestoresOnlyFromStreamMode(t *testing.T) {
+	restore := proto.Patch{proto.OffBLMode: 4, proto.OffBLBright: 55, proto.OffBLR: 10}
+	for _, tc := range []struct {
+		name   string
+		mode   byte
+		wantBL byte
+	}{
+		{"stuck-in-stream", proto.BLModeStream, 4},
+		{"user-effect", 7, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, f := fakeController(t)
+			f.cfg[proto.OffBLMode] = tc.mode
+			c.SetBacklightRestore(restore)
+			if err := c.ApplyMode(context.Background(), Mode{Matrix: true, KeysOwn: true, Effect: -1}); err != nil {
+				t.Fatal(err)
+			}
+			if f.cfg[proto.OffBLMode] != tc.wantBL {
+				t.Fatalf("背光模式 = %d，想要 %d", f.cfg[proto.OffBLMode], tc.wantBL)
+			}
+			for _, p := range f.packets {
+				if p.Cmd == proto.CmdSyncLED {
+					t.Fatalf("推了背光帧：%+v", p)
+				}
+			}
+		})
+	}
+}
