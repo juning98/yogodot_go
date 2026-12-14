@@ -4,7 +4,7 @@
 成套变色，Coding 伴侣还会把 AI 工具的工作状态实时摆上键盘。绿色单文件，解压即用，
 不碰固件，也用不着官方驱动。
 
-**Windows 免安装 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
+**Windows 免安装 · macOS 源码构建 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
 Python 原项目：[yogodot](https://github.com/Wednesque/yogodot)
 
 ![yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊](docs/img/console-theme.png)
@@ -127,7 +127,7 @@ yogod 被抢走后其实能自己夺回来，但日常还是建议只留一个�
 
 ## 已知限制
 
-- 仅支持 Windows；手边只有 YOGO 75 PRO 可测 —— 同厂其他带像素屏的型号协议理论上相近，
+- Windows 有现成的 exe；macOS 需要从源码构建（见下方「构建 → macOS」）。手边只有 YOGO 75 PRO 可测 —— 同厂其他带像素屏的型号协议理论上相近，
   试成了欢迎来 issue 里报个喜
 - 蓝牙模式不可控（固件不开放灯控通道）
 - 画面靠实时推流维持，软件需要常驻；锁屏和离开会自动熄灯，不用担心耗电
@@ -225,6 +225,22 @@ go build -trimpath -ldflags="-s -w -H windowsgui" -o yogod.exe ./cmd/yogod
 shell32。不需要 cgo、hidapi、WebView2。编译产物约 7 MB 单文件（其中约 4 MB 是
 `net/http` 带进来的 TLS 栈 —— 本地服务用不到，但 Go 无法只编译 HTTP/1，可接受）。
 
+### macOS
+
+```bash
+go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod   # 需要 Xcode 命令行工具（cgo）
+./yogod serve
+
+# 在 Apple Silicon 上给 Intel Mac 出包：交叉编译默认关 cgo，要显式打开
+CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o yogod-amd64 ./cmd/yogod
+```
+
+macOS 版走 IOKit 访问厂商口（FF60/61），不独占设备，也不需要「输入监控」授权；
+常驻时在菜单栏出现图标，点开是同一套菜单。数据在 `~/Library/Application Support/yogod`，
+菜单里的「开机自启」写的是 `~/Library/LaunchAgents/io.github.yogod.plist`（下次登录生效）。
+空闲、锁屏和打字检测用系统的事件计时，不装键盘钩子。
+macOS 版用 cgo 调系统自带的 IOKit / CoreGraphics / Cocoa，同样没有第三方库。
+
 ## 安全护栏
 
 - `reset_device`（cmd 49）在原版协议表里夹在常用号段中间，原项目只在注释里写"千万别发"。
@@ -305,7 +321,7 @@ cmd/yogod/            命令行入口与装配（serve 的依赖注入都在这�
 internal/proto/       报文与配置字节布局（纯函数，零依赖）
 internal/color/       灯珠调色：ledize / 增益 / 饱和度 / EQL / RGB565
 internal/frame/       点阵帧(108B) 与逐键帧(168B) 的编码
-internal/hid/         Windows HID：SetupAPI 枚举 + overlapped 读写
+internal/hid/         HID 传输：Windows 走 SetupAPI + overlapped 读写，macOS 走 IOKit
 internal/device/      串行设备事务、整帧写入、配置回读、电量、原厂灯效表
 internal/engine/      帧泵、Scene 接口、独立输出调度、预览快照
 internal/theme/       调色板、构图原语、24 套移植主题 + 4 套原生、48 张图案
@@ -313,7 +329,7 @@ internal/store/       settings.json（单一来源、原子写、可迁移）
 internal/agent/       伴侣事件的状态机
 internal/companion/   hook 适配器（通用、白名单、只连本机、绝不阻塞）
 internal/api/         HTTP + SSE + /kb/* 兼容层 + 嵌入式控制台
-internal/sys/         空闲 / 锁屏 / 托盘 / 自启 / 单实例 / Job Object
+internal/sys/         空闲 / 锁屏 / 托盘（macOS 菜单栏）/ 自启 / 单实例 / Job Object
 testdata/             对拍数据生成脚本与产物
 docs/design/          控制台设计稿与截图工具（shot.mjs）
 docs/img/             README / 官网配图（真机控制台截图）

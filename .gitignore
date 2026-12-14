@@ -13,3 +13,6 @@ dist/
 # Go 测试/构建
 *.test
 *.out
+
+# macOS build output
+/yogod
