@@ -512,9 +512,9 @@ func isConfigCmd(c proto.Cmd) bool { return c == proto.CmdReadConfig || c == pro
 
 // replyMatches 判断回包是不是这条请求的。
 //
-// 读配置必须序号、命令、偏移都对上（真机实测回包原样回显这三项）：拿错一段配置再写回去，
-// 会把键盘配置写坏。其它命令只认序号，和以前一样 —— 它们的回显格式没有逐条实测，
-// 收紧了反而可能把自己的回包丢掉。
+// 读配置必须序号、命令、偏移都对上：拿错一段配置再写回去，会把键盘配置写坏。
+// 其它命令只认序号，和以前一样 —— 真机实测所有命令的回包都原样回显命令、偏移、
+// 长度和序号，但它们的回包里没有会被写回键盘的数据，不必收紧。
 func replyMatches(req pendingReq, p proto.Packet) bool {
 	if req.cmd == proto.CmdReadConfig {
 		return p.Cmd == req.cmd && p.Offset == req.off
@@ -529,7 +529,7 @@ func (c *Controller) rememberSentLocked(p proto.Packet) {
 }
 
 // sentRecentlyLocked 判断一包配置回包是不是自己几秒内发过的请求的（迟到的回包、
-// 写配置的回包）。读配置还要对上偏移；写配置的回显没有实测，只看序号和命令。
+// 写配置的回包）。读配置还要对上偏移；写配置只看序号和命令就够了。
 func (c *Controller) sentRecentlyLocked(p proto.Packet) bool {
 	cutoff := time.Now().Add(-5 * time.Second)
 	for _, r := range c.recent {
