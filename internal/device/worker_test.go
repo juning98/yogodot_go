@@ -69,10 +69,19 @@ func fakeController(t *testing.T) (*Controller, *fakeLink) {
 	close(done)
 	c := &Controller{pending: map[byte]pendingReq{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
 	f := &fakeLink{c: c}
+	seedRealisticConfig(&f.cfg)
 	c.link = f
 	t.Cleanup(func() { _ = c.Close() })
 	return c, f
 }
+
+// seedRealisticConfig 填几处真机配置里总是非 0 的字节：全 0 的段会被当成接收器的空回包拒掉。
+func seedRealisticConfig(cfg *proto.Config) {
+	cfg[12], cfg[13] = 1, 34 // 第 0 段：非背光的灯光字段
+	cfg[24] = 1              // 第 24 段
+	cfg[proto.OffSleepL] = 180
+}
+
 func TestDeviceTransactionsDoNotInterleaveFramePackets(t *testing.T) {
 	c, f := fakeController(t)
 	ctx := context.Background()

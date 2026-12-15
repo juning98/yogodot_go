@@ -683,6 +683,13 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 				lastErr = fmt.Errorf("device: 读配置超时（offset %d）", ck.Offset)
 				break
 			}
+			// 键盘睡着或没连上时，接收器会替它回包：包头照常，数据全 0（真机所见）。
+			// 前两段在正常配置里不可能全 0；拿它当真再写回去，会把背光等配置清零。
+			if ck.Offset < 48 && allZero(b[:ck.Length]) {
+				ok = false
+				lastErr = fmt.Errorf("device: 读配置拿到空数据（offset %d，键盘可能睡着或没连上）", ck.Offset)
+				break
+			}
 			copy(cfg[ck.Offset:], b[:ck.Length])
 		}
 		if ok {
@@ -703,6 +710,15 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 		lastErr = errors.New("device: 读配置超时")
 	}
 	return cfg, lastErr
+}
+
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // WriteConfig 写完整的 64 字节配置。
@@ -809,7 +825,8 @@ func (c *Controller) powerInfo(ctx context.Context, force bool) (*Power, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(b) < 2 {
+	// 全 0 是接收器替睡着的键盘回的包，不是 0% 电量 —— 当真的话会按「电量过低」把灯全灭
+	if len(b) < 2 || (b[0] == 0 && b[1] == 0) {
 		c.mu.Lock()
 		p := c.power
 		c.mu.Unlock()

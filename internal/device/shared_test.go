@@ -56,6 +56,7 @@ func echoController(t *testing.T) (*Controller, *echoLink) {
 	close(done)
 	c := &Controller{pending: map[byte]pendingReq{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
 	l := &echoLink{c: c}
+	seedRealisticConfig(&l.cfg)
 	l.cfg[proto.OffBLMode] = 4
 	c.link = l
 	t.Cleanup(func() { _ = c.Close() })
