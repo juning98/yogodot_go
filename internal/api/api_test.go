@@ -737,10 +737,10 @@ func TestAgentsListBuiltin(t *testing.T) {
 		} `json:"agents"`
 	}
 	decodeInto(t, rec, &list)
-	if len(list.Agents) != 4 || !list.Agents[0].Builtin {
-		t.Fatalf("应固定 4 个内置：%+v", list.Agents)
+	if len(list.Agents) != 5 || !list.Agents[0].Builtin {
+		t.Fatalf("应固定 5 个内置：%+v", list.Agents)
 	}
-	if list.Agents[0].ID != "claude-code" || list.Agents[1].ID != "codex" || list.Agents[2].ID != "opencode" || list.Agents[3].ID != "deepseek" {
+	if list.Agents[0].ID != "claude-code" || list.Agents[1].ID != "clawd" || list.Agents[2].ID != "codex" || list.Agents[3].ID != "opencode" || list.Agents[4].ID != "deepseek" {
 		t.Errorf("内置顺序应固定：%+v", list.Agents)
 	}
 

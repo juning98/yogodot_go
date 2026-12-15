@@ -30,9 +30,14 @@ var compColor = map[agent.State]color.RGB{
 // 'w' = 白色的身体部分（比如鲸的肚皮）。眼睛和 'w' 永远是白的，其余按状态色。
 // 'd' = 暗眼睛：不亮的格子（像实物上的黑眼睛），空闲眨眼时用身体色填一下。
 var compShape = map[string][frame.DotRows]string{
-	// Claude Code：照官方形象 —— 方块身体、眼睛高度伸出两只小手、下面两条腿，黑眼睛
+	// Claude Code：方块螃蟹，身体里两只白眼睛
 	"claude-code": {
-		".bbbb.", "bdbbdb", ".bbbb.", ".bbbb.", ".b..b.", ".b..b.",
+		".b..b.", ".b..b.", "bebbeb", "bbbbbb", ".b..b.", "b....b",
+	},
+	// Claude 小人（Clawd）：照官方形象 —— 矮胖的方块身体、眼睛高度伸出两只小手、
+	// 下面一排短腿，黑眼睛；上下各留一行空，不把它拉长。可在「形状绑定」里给 Claude Code 选用
+	"clawd": {
+		"......", ".bbbb.", "bdbbdb", ".bbbb.", ".b..b.", "......",
 	},
 	// Codex：圆角云 + >_
 	"codex": {
@@ -56,13 +61,14 @@ var compShape = map[string][frame.DotRows]string{
 // BuiltinShapeNames 是内置形状的显示名。
 var BuiltinShapeNames = map[string]string{
 	"claude-code": "Claude Code",
+	"clawd":       "Claude 小人",
 	"codex":       "Codex",
 	"opencode":    "OpenCode",
 	"deepseek":    "DeepSeek 鲸",
 }
 
 // BuiltinShapeOrder 是页面展示内置形状的固定顺序（宝石 generic 不在其中）。
-var BuiltinShapeOrder = []string{"claude-code", "codex", "opencode", "deepseek"}
+var BuiltinShapeOrder = []string{"claude-code", "clawd", "codex", "opencode", "deepseek"}
 
 // BuiltinShapes 返回内置工具形状（id → 6×6 字符画），供页面展示与校验。
 func BuiltinShapes() map[string][frame.DotRows]string {
@@ -399,7 +405,7 @@ func compIdle(name string, c compCells, col color.RGBFloat, t float64) frame.Gri
 	eyeBr := br
 	detailBr := br * 0.5
 	switch name {
-	case "claude-code":
+	case "claude-code", "clawd":
 		if math.Mod(t, 6.4) < 0.28 {
 			eyeBr = 0 // 眨眼：眼睛熄一下
 		}
@@ -419,7 +425,7 @@ func compIdle(name string, c compCells, col color.RGBFloat, t float64) frame.Gri
 func compBusy(name string, c compCells, col color.RGBFloat, t float64) frame.Grid {
 	g := paint(c, col, 0, 0, 0)
 	switch name {
-	case "claude-code":
+	case "claude-code", "clawd":
 		// 细波光：低振幅的行间流动，小人是活的但不张扬
 		for _, p := range c.body {
 			br := 0.52 + 0.20*sin(t*2.2+float64(p[0])*0.9+float64(p[1])*0.35)

@@ -50,8 +50,8 @@ exe 没有代码签名证书就会这样，并非报毒。展开「更多信息�
 
 ## Coding 伴侣
 
-点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Codex / OpenCode /
-DeepSeek 鲸四张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
+点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Claude 小人 / Codex /
+OpenCode / DeepSeek 鲸五张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
 
 | 状态 | 颜色 | 动效 |
 |---|---|---|
@@ -76,7 +76,7 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 不在表里的工具照样能接 —— 协议是开放的 `POST /api/events`。
 
 **形状绑定**：「Coding 伴侣」页的「形状绑定」里，可以给每个工具挑一张脸，和谁在跑无关
-—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 保持自己的方块小人。绑定存在 `settings.json` 的
+—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 换成照官方形象画的「Claude 小人」（黑眼睛、小手、短腿）。绑定存在 `settings.json` 的
 `companion_faces` 里。
 
 **旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：
@@ -270,6 +270,15 @@ go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod   # 需要 Xcode 命令
 
 # 在 Apple Silicon 上给 Intel Mac 出包：交叉编译默认关 cgo，要显式打开
 CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o yogod-amd64 ./cmd/yogod
+```
+
+用作登录项时，重新编译后给它一个固定的签名标识，否则 macOS 可能因为登录项记住的是旧文件
+而拒绝启动（launchd 日志里是 `Launch Constraint Violation`）：
+
+```bash
+rm -f yogod && go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod
+codesign -s - -f -i io.github.yogod yogod
+launchctl bootout gui/$(id -u)/io.github.yogod; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.yogod.plist
 ```
 
 macOS 版走 IOKit 访问厂商口（FF60/61），不独占设备，也不需要「输入监控」授权；
