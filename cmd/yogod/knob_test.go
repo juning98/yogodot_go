@@ -60,19 +60,27 @@ func TestKnobTargetsWaitingFirstThenAgents(t *testing.T) {
 	}
 }
 
-func TestOpenArgs(t *testing.T) {
+func TestOpenCommands(t *testing.T) {
+	join := func(cmds [][]string) string {
+		var parts []string
+		for _, c := range cmds {
+			parts = append(parts, strings.Join(c, " "))
+		}
+		return strings.Join(parts, " ; ")
+	}
 	cases := []struct {
 		t    knobTarget
 		want string
 	}{
-		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last"},
+		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last ; -b com.anthropic.claudefordesktop"},
 		{knobTarget{agent: "codex"}, "-b com.openai.codex"},
-		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1"},
+		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1 ; -b com.openai.codex"},
+		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1 ; -b com.anthropic.claudefordesktop"},
 		{knobTarget{agent: "cursor"}, ""},
 	}
 	for _, c := range cases {
-		if got := strings.Join(openArgs(c.t), " "); got != c.want {
-			t.Errorf("openArgs(%s) = %q，想要 %q", c.t.agent, got, c.want)
+		if got := join(openCommands(c.t)); got != c.want {
+			t.Errorf("openCommands(%s) = %q，想要 %q", c.t.agent, got, c.want)
 		}
 	}
 }

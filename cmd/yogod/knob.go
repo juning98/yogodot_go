@@ -113,13 +113,15 @@ func (k *knob) handle(key sys.KnobKey) string {
 		if t == nil {
 			return "没有可以跳转的 Agent"
 		}
-		args := openArgs(*t)
-		if args == nil {
+		cmds := openCommands(*t)
+		if cmds == nil {
 			return fmt.Sprintf("不知道怎么打开 %s", t.agent)
 		}
-		if err := k.open(args...); err != nil {
-			logf("旋钮跳转失败 %v：%v", args, err)
-			return "跳转失败：" + err.Error()
+		for _, args := range cmds {
+			if err := k.open(args...); err != nil {
+				logf("旋钮跳转失败 %v：%v", args, err)
+				return "跳转失败：" + err.Error()
+			}
 		}
 		return "已跳到 " + targetLabel(*t)
 	}
@@ -201,22 +203,34 @@ func targetLabel(t knobTarget) string {
 	return t.agent
 }
 
-// openArgs 返回打开这一项要交给 open(1) 的参数；不认识的工具返回 nil。
-// 有会话就跳到那个会话；只有 Agent 就打开它最近的会话（Claude）或应用本身（Codex）。
-func openArgs(t knobTarget) []string {
+// agentBundles 是各 Agent 桌面应用的 bundle id。
+var agentBundles = map[string]string{
+	"claude-code": "com.anthropic.claudefordesktop",
+	"claude":      "com.anthropic.claudefordesktop",
+	"codex":       "com.openai.codex",
+}
+
+// openCommands 返回打开这一项要依次交给 open(1) 的参数；不认识的工具返回 nil。
+//
+// 先用深链接跳到会话（只有 Agent 时打开 Claude 最近的会话），再 `open -b` 激活应用：
+// 只发深链接时应用会收到地址，但窗口最小化、隐藏或在别的桌面时不一定会出来；
+// `open -b` 会把窗口带回来、切到前台。
+func openCommands(t knobTarget) [][]string {
+	bundle := agentBundles[t.agent]
+	var link string
 	if t.session != nil {
-		if u := jumpURL(*t.session); u != "" {
-			return []string{u}
-		}
-		return nil
+		link = jumpURL(*t.session)
+	} else if t.agent == "claude-code" || t.agent == "claude" {
+		link = "claude://code/continue?session=last"
 	}
-	switch t.agent {
-	case "claude-code", "claude":
-		return []string{"claude://code/continue?session=last"}
-	case "codex":
-		return []string{"-b", "com.openai.codex"}
+	var cmds [][]string
+	if link != "" {
+		cmds = append(cmds, []string{link})
 	}
-	return nil
+	if bundle != "" {
+		cmds = append(cmds, []string{"-b", bundle})
+	}
+	return cmds
 }
 
 func sessionLabel(s agent.Session) string {
