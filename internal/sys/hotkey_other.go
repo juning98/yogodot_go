@@ -17,3 +17,6 @@ const (
 func StartKnobKeys(func(KnobKey), func(error)) error {
 	return errors.New("sys: 旋钮热键目前只支持 macOS")
 }
+
+// ActivateApp 目前只在 macOS 上实现。
+func ActivateApp(string) (bool, error) { return false, errors.New("sys: 只支持 macOS") }

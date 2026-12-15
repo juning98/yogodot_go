@@ -28,8 +28,9 @@ var knobAgents = []string{"claude-code", "codex"}
 //
 // 旋钮本身由用户在官方 HUB 里映射成热键，见 sys.StartKnobKeys。
 type knob struct {
-	a    *app
-	open func(args ...string) error // 执行 open(1)；测试替换
+	a        *app
+	open     func(args ...string) error          // 执行 open(1)；测试替换
+	activate func(bundleID string) (bool, error) // 把应用连同窗口切到前台；测试替换
 
 	// mu 让旋钮动作一次一个；sel 单独原子读写 —— 广播状态时会回头读选中项，
 	// 那条路不能再去抢 mu（handle 持着 mu 时会广播）。
@@ -38,7 +39,11 @@ type knob struct {
 }
 
 func newKnob(a *app) *knob {
-	return &knob{a: a, open: func(args ...string) error { return exec.Command("open", args...).Run() }}
+	return &knob{
+		a:        a,
+		open:     func(args ...string) error { return exec.Command("open", args...).Run() },
+		activate: sys.ActivateApp,
+	}
 }
 
 // waiting 报告会话是不是「需要你」：等你授权、等你补充、出错。
@@ -113,14 +118,26 @@ func (k *knob) handle(key sys.KnobKey) string {
 		if t == nil {
 			return "没有可以跳转的 Agent"
 		}
-		cmds := openCommands(*t)
-		if cmds == nil {
+		link, bundle := jumpPlan(*t)
+		if link == "" && bundle == "" {
 			return fmt.Sprintf("不知道怎么打开 %s", t.agent)
 		}
-		for _, args := range cmds {
-			if err := k.open(args...); err != nil {
-				logf("旋钮跳转失败 %v：%v", args, err)
+		if link != "" {
+			if err := k.open(link); err != nil {
+				logf("旋钮跳转失败 %s：%v", link, err)
 				return "跳转失败：" + err.Error()
+			}
+		}
+		if bundle != "" {
+			// 深链接只让应用收到地址；窗口在别的桌面时要显式激活才会切过去
+			running, err := k.activate(bundle)
+			if err != nil {
+				logf("旋钮激活 %s 失败：%v", bundle, err)
+			}
+			if !running && link == "" {
+				if err := k.open("-b", bundle); err != nil { // 没在运行：启动它
+					return "跳转失败：" + err.Error()
+				}
 			}
 		}
 		return "已跳到 " + targetLabel(*t)
@@ -210,27 +227,18 @@ var agentBundles = map[string]string{
 	"codex":       "com.openai.codex",
 }
 
-// openCommands 返回打开这一项要依次交给 open(1) 的参数；不认识的工具返回 nil。
+// jumpPlan 返回打开这一项要用的深链接和应用 bundle id（都可能为空）。
 //
-// 先用深链接跳到会话（只有 Agent 时打开 Claude 最近的会话），再 `open -b` 激活应用：
-// 只发深链接时应用会收到地址，但窗口最小化、隐藏或在别的桌面时不一定会出来；
-// `open -b` 会把窗口带回来、切到前台。
-func openCommands(t knobTarget) [][]string {
-	bundle := agentBundles[t.agent]
-	var link string
+// 有会话就跳到那个会话；只有 Agent 时 Claude 打开最近的会话、Codex 只激活应用。
+// 深链接之后还要激活应用：yogod 在后台运行，只发深链接时窗口在别的桌面不会切过去。
+func jumpPlan(t knobTarget) (link, bundle string) {
+	bundle = agentBundles[t.agent]
 	if t.session != nil {
 		link = jumpURL(*t.session)
 	} else if t.agent == "claude-code" || t.agent == "claude" {
 		link = "claude://code/continue?session=last"
 	}
-	var cmds [][]string
-	if link != "" {
-		cmds = append(cmds, []string{link})
-	}
-	if bundle != "" {
-		cmds = append(cmds, []string{"-b", bundle})
-	}
-	return cmds
+	return link, bundle
 }
 
 func sessionLabel(s agent.Session) string {

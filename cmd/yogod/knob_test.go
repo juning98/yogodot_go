@@ -60,27 +60,21 @@ func TestKnobTargetsWaitingFirstThenAgents(t *testing.T) {
 	}
 }
 
-func TestOpenCommands(t *testing.T) {
-	join := func(cmds [][]string) string {
-		var parts []string
-		for _, c := range cmds {
-			parts = append(parts, strings.Join(c, " "))
-		}
-		return strings.Join(parts, " ; ")
-	}
+func TestJumpPlan(t *testing.T) {
 	cases := []struct {
-		t    knobTarget
-		want string
+		t            knobTarget
+		link, bundle string
 	}{
-		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last ; -b com.anthropic.claudefordesktop"},
-		{knobTarget{agent: "codex"}, "-b com.openai.codex"},
-		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1 ; -b com.openai.codex"},
-		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1 ; -b com.anthropic.claudefordesktop"},
-		{knobTarget{agent: "cursor"}, ""},
+		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last", "com.anthropic.claudefordesktop"},
+		{knobTarget{agent: "codex"}, "", "com.openai.codex"},
+		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1", "com.openai.codex"},
+		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1", "com.anthropic.claudefordesktop"},
+		{knobTarget{agent: "cursor"}, "", ""},
 	}
 	for _, c := range cases {
-		if got := join(openCommands(c.t)); got != c.want {
-			t.Errorf("openCommands(%s) = %q，想要 %q", c.t.agent, got, c.want)
+		link, bundle := jumpPlan(c.t)
+		if link != c.link || bundle != c.bundle {
+			t.Errorf("jumpPlan(%s) = %q, %q；想要 %q, %q", c.t.agent, link, bundle, c.link, c.bundle)
 		}
 	}
 }
