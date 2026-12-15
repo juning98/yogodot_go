@@ -800,7 +800,8 @@ function mini6(rows,color){
   const m=document.createElement("div");m.className="mini";
   for(const row of rows)for(const ch of row){
     const i=document.createElement("i");
-    if(ch==="b"||ch==="e")i.style.background=color;
+    if(ch==="b")i.style.background=color;
+    else if(ch==="e"||ch==="w")i.style.background="#FFFFFF";
     else if(ch==="p")i.style.background=color+"77";
     m.appendChild(i);
   }

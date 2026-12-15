@@ -126,3 +126,29 @@ func TestKnobSelectedDoesNotWaitForHandle(t *testing.T) {
 		t.Fatal("selected 在 handle 持锁时卡住了（会死锁）")
 	}
 }
+
+// 第一次转从点阵上正显示的会话出发：不会先「选中」屏幕上已经是它的那一项。
+func TestKnobStartsFromDisplayedItem(t *testing.T) {
+	claude := agent.Session{Key: "k-claude", Agent: "claude-code", State: agent.StateBusy, At: 9}
+	snap := agent.Snapshot{Sessions: []agent.Session{claude}, Top: &claude}
+	targets := knobTargets(snap)
+	k := &knob{}
+	cur := k.currentLocked(targets, snap)
+	if cur != "s:k-claude" {
+		t.Fatalf("当前显示的应是 Claude 会话，实际 %q", cur)
+	}
+	ids := targetIDs(targets)
+	if got := ids[knobStep(ids, cur, sys.KnobNext)]; got != "a:codex" {
+		t.Fatalf("第一次右转应到 Codex，实际 %s", got)
+	}
+	// 选中过期后回到「显示的是最顶上的会话」
+	k.sel.Store("a:codex")
+	k.selAt.Store(time.Now().Add(-2 * knobFocus).UnixNano())
+	if cur := k.currentLocked(targets, snap); cur != "s:k-claude" {
+		t.Fatalf("选中过期后应从显示的会话出发，实际 %q", cur)
+	}
+	k.selAt.Store(time.Now().UnixNano())
+	if cur := k.currentLocked(targets, snap); cur != "a:codex" {
+		t.Fatalf("显示期内应从选中项出发，实际 %q", cur)
+	}
+}

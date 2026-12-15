@@ -26,11 +26,12 @@ var compColor = map[agent.State]color.RGB{
 	agent.StateError: {255, 0, 0},
 }
 
-// 形状认工具。'b' = 身体，'p' = 暗一档细节，'e' = 眼睛（空闲时会眨）。
+// 形状认工具。'b' = 身体，'p' = 暗一档细节，'e' = 眼睛（白色，空闲时会眨），
+// 'w' = 白色的身体部分（比如鲸的肚皮）。眼睛和 'w' 永远是白的，其余按状态色。
 var compShape = map[string][frame.DotRows]string{
 	// Claude Code：方块螃蟹
 	"claude-code": {
-		".e..e.", ".b..b.", "bbbbbb", "bbbbbb", ".b..b.", "b....b",
+		".b..b.", ".b..b.", "bebbeb", "bbbbbb", ".b..b.", "b....b",
 	},
 	// Codex：圆角云 + >_
 	"codex": {
@@ -42,7 +43,7 @@ var compShape = map[string][frame.DotRows]string{
 	},
 	// DeepSeek：鲸，取自 DeepSeek 主题的点阵 —— 尾鳍、眼睛、胸鳍三件识别物
 	"deepseek": {
-		"...b.b", "..bbb.", ".bbbb.", "bebbb.", "bbbbb.", ".bbb..",
+		"...b.b", "..bbb.", ".bbbb.", "bebbb.", "bwwwb.", ".www..",
 	},
 	// 兜底（一切不认识的工具）：一颗宝石 —— 菱形切面轮廓 + 暗核。
 	// 轮廓格跑圈是一整圈闭合路径，涟漪从暗核位置荡开，六种状态动效直接套用。
@@ -79,6 +80,7 @@ type compCells struct {
 	body   [][2]int // 'b'
 	detail [][2]int // 'p'
 	eyes   [][2]int // 'e'
+	white  [][2]int // 'w'：按身体的节奏动，但颜色永远是白
 }
 
 func parseCompCells(art [frame.DotRows]string) compCells {
@@ -92,6 +94,9 @@ func parseCompCells(art [frame.DotRows]string) compCells {
 				c.detail = append(c.detail, [2]int{r, col})
 			case 'e':
 				c.eyes = append(c.eyes, [2]int{r, col})
+			case 'w':
+				c.body = append(c.body, [2]int{r, col})
+				c.white = append(c.white, [2]int{r, col})
 			}
 		}
 	}
@@ -306,8 +311,32 @@ func (c *CompanionScene) Mode() device.Mode {
 	return m
 }
 
-// compFrame 按状态分发到各自的节奏。
+// compFrame 按状态分发到各自的节奏，最后把眼睛和白色部分换成白色（亮度照旧）。
 func compFrame(name string, cells compCells, st agent.State, col color.RGBFloat, t, dt float64) frame.Grid {
+	return whiten(compFrameColored(name, cells, st, col, t, dt), cells, col)
+}
+
+// whiten 把眼睛和 'w' 格换成白色，亮度取该格相对状态色的亮度 —— 呼吸、心跳、
+// 流光的节奏不变，只是颜色变白。
+func whiten(g frame.Grid, c compCells, col color.RGBFloat) frame.Grid {
+	ref := math.Max(col[0], math.Max(col[1], col[2]))
+	if ref <= 0 {
+		return g
+	}
+	for _, cells := range [][][2]int{c.eyes, c.white} {
+		for _, p := range cells {
+			v := g[p[0]][p[1]]
+			br := math.Max(v[0], math.Max(v[1], v[2])) / ref
+			if br > 1 {
+				br = 1
+			}
+			g[p[0]][p[1]] = color.ScaleFloat(white, br)
+		}
+	}
+	return g
+}
+
+func compFrameColored(name string, cells compCells, st agent.State, col color.RGBFloat, t, dt float64) frame.Grid {
 	switch st {
 	case agent.StateBusy:
 		return compBusy(name, cells, col, t)

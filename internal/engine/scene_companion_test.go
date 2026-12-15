@@ -108,15 +108,38 @@ func TestCompanionStateColors(t *testing.T) {
 }
 
 // 眼睛不特殊化：任何状态都跟身体一起走状态色（无白色特权格）。
-func TestCompanionEyesFollowStateColor(t *testing.T) {
+// 眼睛永远是白的（有亮度起伏），身体按状态色。
+func TestCompanionEyesAreWhite(t *testing.T) {
+	eye := crab.eyes[0]
 	for name, st := range map[string]agent.State{
 		"busy": agent.StateBusy, "wait": agent.StateWait,
 		"ask": agent.StateAsk, "error": agent.StateError,
 	} {
 		g := compFrame("claude-code", crab, st, compColor[st].Float(), 0.06, 0.06)
-		if c := g[0][1]; !sameHue(c, compColor[st].Float()) {
-			t.Errorf("%s: 眼睛应是状态色 %v 的缩放，得到 %v", name, compColor[st].Float(), c)
+		c := g[eye[0]][eye[1]]
+		if c[0] <= 0 || c[0] != c[1] || c[1] != c[2] {
+			t.Errorf("%s: 眼睛应是白色（三个通道相等且不为 0），得到 %v", name, c)
 		}
+	}
+}
+
+// 鲸的肚皮是白的：最后一行的三格白色，身体是状态色。
+func TestWhaleBellyIsWhite(t *testing.T) {
+	whale := compCellsByName["deepseek"]
+	if len(whale.white) == 0 {
+		t.Fatal("鲸没有白色肚皮")
+	}
+	col := compColor[agent.StateBusy].Float()
+	g := compFrame("deepseek", whale, agent.StateBusy, col, 0.3, 0)
+	for _, p := range whale.white {
+		c := g[p[0]][p[1]]
+		if c[0] != c[1] || c[1] != c[2] {
+			t.Errorf("肚皮 %v 应是白色，得到 %v", p, c)
+		}
+	}
+	body := g[2][2]
+	if body[0] == body[2] {
+		t.Errorf("身体应是状态色（蓝），得到 %v", body)
 	}
 }
 
@@ -250,7 +273,7 @@ func TestCompanionIdleBlink(t *testing.T) {
 	col := compColor[agent.StateIdle].Float()
 	open := compFrame("claude-code", crab, agent.StateIdle, col, 3.0, 0)
 	shut := compFrame("claude-code", crab, agent.StateIdle, col, 0.1, 0) // mod 6.4 = 0.1 < 0.28 → 眨眼
-	eye := [2]int{0, 1}                                                  // 'e' 格
+	eye := crab.eyes[0]                                                  // 'e' 格
 	if open[eye[0]][eye[1]] == (color.RGBFloat{}) {
 		t.Fatal("不眨眼时眼睛应亮着")
 	}

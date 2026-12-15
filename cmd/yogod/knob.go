@@ -34,8 +34,9 @@ type knob struct {
 
 	// mu 让旋钮动作一次一个；sel 单独原子读写 —— 广播状态时会回头读选中项，
 	// 那条路不能再去抢 mu（handle 持着 mu 时会广播）。
-	mu  sync.Mutex
-	sel atomic.Value // string：选中项的 id（见 knobTarget）
+	mu    sync.Mutex
+	sel   atomic.Value // string：选中项的 id（见 knobTarget）
+	selAt atomic.Int64 // 最近一次转动的时间（UnixNano）；超过 knobFocus 选中就失效
 }
 
 func newKnob(a *app) *knob {
@@ -150,9 +151,12 @@ func (k *knob) handle(key sys.KnobKey) string {
 	for i, t := range targets {
 		ids[i] = t.id
 	}
-	idx := knobStep(ids, k.selected(), key)
+	// 从点阵上正显示的那一项出发：选中还在显示期内就是它，否则是当前最顶上的会话。
+	// 这样每转一格都会换一张脸，不会先「选中」屏幕上已经在显示的那个。
+	idx := knobStep(ids, k.currentLocked(targets, snap), key)
 	t := targets[idx]
 	k.sel.Store(t.id)
+	k.selAt.Store(time.Now().UnixNano())
 	if t.session != nil {
 		k.a.comp.SetFocus(t.session.Key, knobFocus)
 	} else {
@@ -182,9 +186,40 @@ func knobStep(ids []string, sel string, key sys.KnobKey) int {
 	}
 }
 
-// pickLocked 选按下时要跳的项：仍在列表里的选中项 > 第一个在等的会话 > 最近的会话。
+// activeSelection 返回还在显示期内的选中项 id；过期或没选返回空串。
+func (k *knob) activeSelection() string {
+	sel := k.selected()
+	if sel == "" || time.Since(time.Unix(0, k.selAt.Load())) > knobFocus {
+		return ""
+	}
+	return sel
+}
+
+// currentLocked 返回点阵上正显示的那一项的 id：显示期内的选中项，否则是最顶上的会话
+// （对应列表里它那一项，或它所属 Agent 的那一项）；都没有返回空串。
+func (k *knob) currentLocked(targets []knobTarget, snap agent.Snapshot) string {
+	if sel := k.activeSelection(); sel != "" {
+		return sel
+	}
+	if snap.Top == nil {
+		return ""
+	}
+	for _, t := range targets {
+		if t.session != nil && t.session.Key == snap.Top.Key {
+			return t.id
+		}
+	}
+	for _, t := range targets {
+		if t.agent == snap.Top.Agent {
+			return t.id
+		}
+	}
+	return ""
+}
+
+// pickLocked 选按下时要跳的项：显示期内的选中项 > 第一个在等的会话 > 最近的会话。
 func (k *knob) pickLocked(targets []knobTarget, snap agent.Snapshot) *knobTarget {
-	if sel := k.selected(); sel != "" {
+	if sel := k.activeSelection(); sel != "" {
 		for _, t := range targets {
 			if t.id == sel {
 				t := t
