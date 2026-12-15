@@ -47,6 +47,39 @@ const (
 // ErrNotConnected 表示设备不可用。
 var ErrNotConnected = errors.New("device: 未连接")
 
+// ErrShared 表示另一个程序（如官方 HUB）正在读写键盘配置：yogod 暂停发送，
+// 免得双方的回包串号 —— 拿错回包再写回配置，会把键盘配置写坏。
+// 只有不是自己发的读写配置回包才算「别的程序」，画面和电量的回包不参与判断。
+var ErrShared = errors.New("device: 另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送")
+
+// Debugf 非空时记录每次配置写入和模式应用（yogod 在 YOGO_DEBUG=1 时接上日志）。
+var Debugf func(format string, args ...any)
+
+func debugf(format string, args ...any) {
+	if Debugf != nil {
+		Debugf(format, args...)
+	}
+}
+
+// SharedBackoff 是看到别的程序的回包后，yogod 暂停发送多久。
+const SharedBackoff = 10 * time.Second
+
+// pendingReq 是一条在等回包的请求。读配置的回包必须序号、命令、偏移都对上才算数：
+// 别的程序（官方 HUB）用的也是 1..250 的序号，只认序号会把它的回包当成自己的。
+type pendingReq struct {
+	ch  chan []byte
+	cmd proto.Cmd
+	off uint16
+}
+
+// sentReq 记最近发出的请求，用来认出自己迟到的回包（不算别的程序的）。
+type sentReq struct {
+	seq byte
+	cmd proto.Cmd
+	off uint16
+	at  time.Time
+}
+
 // RateTier 是用户可选的推帧档位。
 //
 // 每一档都在真机上用 yogod bench 爬坡验证过（有线与 2.4G 各一遍）。
@@ -118,17 +151,21 @@ type Controller struct {
 	info hid.Interface
 	seq  proto.SeqRing
 
-	pending  map[byte]chan []byte
-	lastHand time.Time
-	awake    bool
-	lastErr  string
-	haveCfg  bool
-	lastCfg  proto.Config
-	power    *Power
-	powerAt  time.Time
-	closed   bool
-	stopRead chan struct{}
-	readDone chan struct{}
+	pending map[byte]pendingReq
+	recent  [64]sentReq // 环形，最近发出的请求
+	recentN int
+	// sharedUntil 之前有别的程序在和键盘通信：transact 一律不发。
+	sharedUntil time.Time
+	lastHand    time.Time
+	awake       bool
+	lastErr     string
+	haveCfg     bool
+	lastCfg     proto.Config
+	power       *Power
+	powerAt     time.Time
+	closed      bool
+	stopRead    chan struct{}
+	readDone    chan struct{}
 
 	workOnce    sync.Once
 	work        chan func()
@@ -136,7 +173,8 @@ type Controller struct {
 	stopOnce    sync.Once
 	generation  atomic.Uint64
 	appliedMode *Mode // 仅设备工作循环读写
-
+	restoreBL   proto.Patch
+	onOwnBL     func(proto.Patch)
 }
 
 // packetGap 是同一帧内包与包之间的空隙。
@@ -207,7 +245,7 @@ func (c *Controller) attach(it hid.Interface) error {
 	c.generation.Add(1)
 	c.appliedMode = nil
 	c.info = info
-	c.pending = make(map[byte]chan []byte)
+	c.pending = make(map[byte]pendingReq)
 	c.stopRead = make(chan struct{})
 	c.readDone = make(chan struct{})
 	done := c.readDone
@@ -255,12 +293,16 @@ func (c *Controller) Status() Status {
 		p := *c.power
 		power = &p
 	}
+	errText := c.lastErr
+	if time.Now().Before(c.sharedUntil) {
+		errText = "另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送"
+	}
 	return Status{
 		Connected: c.link != nil && !c.closed,
 		Awake:     c.awake,
 		Product:   c.info.Product,
 		Wired:     !c.info.IsDongle(),
-		Error:     c.lastErr,
+		Error:     errText,
 		Power:     power,
 	}
 }
@@ -435,23 +477,78 @@ func (c *Controller) readLoop(done chan struct{}) {
 			c.mu.Unlock()
 			return
 		}
-		if len(b) < proto.HeaderLen {
-			continue
-		}
-		p, ok := proto.Unmarshal(b)
-		if !ok {
-			continue
-		}
-		c.mu.Lock()
-		ch, hit := c.pending[p.Seq]
-		c.mu.Unlock()
-		if hit {
-			select {
-			case ch <- p.Data[:]:
-			default: // 已经有人收过了
-			}
+		c.handleReply(b)
+	}
+}
+
+// handleReply 把一包回包交给在等它的请求。序号、命令、偏移都对上才投递；
+// 不是自己发的（也不是自己迟到的回包）就说明别的程序在和键盘通信，暂停发送。
+func (c *Controller) handleReply(b []byte) {
+	if len(b) < proto.HeaderLen {
+		return
+	}
+	p, ok := proto.Unmarshal(b)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	req, hit := c.pending[p.Seq]
+	mine := hit && replyMatches(req, p)
+	foreign := !mine && isConfigCmd(p.Cmd) && !c.sentRecentlyLocked(p)
+	if foreign {
+		c.sharedUntil = time.Now().Add(SharedBackoff)
+	}
+	c.mu.Unlock()
+	if mine {
+		select {
+		case req.ch <- p.Data[:]:
+		default: // 已经有人收过了
 		}
 	}
+}
+
+// isConfigCmd 报告是不是读写配置区的命令。
+func isConfigCmd(c proto.Cmd) bool { return c == proto.CmdReadConfig || c == proto.CmdWriteConfig }
+
+// replyMatches 判断回包是不是这条请求的。
+//
+// 读配置必须序号、命令、偏移都对上：拿错一段配置再写回去，会把键盘配置写坏。
+// 其它命令只认序号，和以前一样 —— 真机实测所有命令的回包都原样回显命令、偏移、
+// 长度和序号，但它们的回包里没有会被写回键盘的数据，不必收紧。
+func replyMatches(req pendingReq, p proto.Packet) bool {
+	if req.cmd == proto.CmdReadConfig {
+		return p.Cmd == req.cmd && p.Offset == req.off
+	}
+	return true
+}
+
+// rememberSentLocked 记下一条发出的请求。调用方持有 c.mu。
+func (c *Controller) rememberSentLocked(p proto.Packet) {
+	c.recent[c.recentN%len(c.recent)] = sentReq{seq: p.Seq, cmd: p.Cmd, off: p.Offset, at: time.Now()}
+	c.recentN++
+}
+
+// sentRecentlyLocked 判断一包配置回包是不是自己几秒内发过的请求的（迟到的回包、
+// 写配置的回包）。读配置还要对上偏移；写配置只看序号和命令就够了。
+func (c *Controller) sentRecentlyLocked(p proto.Packet) bool {
+	cutoff := time.Now().Add(-5 * time.Second)
+	for _, r := range c.recent {
+		if r.seq != p.Seq || r.cmd != p.Cmd || !r.at.After(cutoff) {
+			continue
+		}
+		if p.Cmd == proto.CmdReadConfig && r.off != p.Offset {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// Shared 报告是否有别的程序正在和键盘通信（yogod 正在让路）。
+func (c *Controller) Shared() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Before(c.sharedUntil)
 }
 
 // ── 发 ────────────────────────────────────────────────────────────
@@ -463,12 +560,17 @@ func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) 
 		c.mu.Unlock()
 		return nil, ErrNotConnected
 	}
+	if time.Now().Before(c.sharedUntil) {
+		c.mu.Unlock()
+		return nil, ErrShared
+	}
 	pkt.Seq = c.seq.Next()
+	c.rememberSentLocked(pkt)
 
 	var ch chan []byte
 	if wait {
 		ch = make(chan []byte, 1)
-		c.pending[pkt.Seq] = ch
+		c.pending[pkt.Seq] = pendingReq{ch: ch, cmd: pkt.Cmd, off: pkt.Offset}
 	}
 	link := c.link
 	c.mu.Unlock()
@@ -581,6 +683,13 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 				lastErr = fmt.Errorf("device: 读配置超时（offset %d）", ck.Offset)
 				break
 			}
+			// 键盘睡着或没连上时，接收器会替它回包：包头照常，数据全 0（真机所见）。
+			// 前两段在正常配置里不可能全 0；拿它当真再写回去，会把背光等配置清零。
+			if ck.Offset < 48 && allZero(b[:ck.Length]) {
+				ok = false
+				lastErr = fmt.Errorf("device: 读配置拿到空数据（offset %d，键盘可能睡着或没连上）", ck.Offset)
+				break
+			}
 			copy(cfg[ck.Offset:], b[:ck.Length])
 		}
 		if ok {
@@ -603,11 +712,22 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 	return cfg, lastErr
 }
 
+func allZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // WriteConfig 写完整的 64 字节配置。
+// （调试日志见 writeConfig）
 func (c *Controller) writeConfig(ctx context.Context, cfg proto.Config) error {
+	debugf("写完整配置：背光 %v", cfg[2:10])
 	c.handshake(ctx)
 	// 进/出同步会话前先收尾，官方也是这么做的
-	_, _ = c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), false)
+	_ = c.endKeySync(ctx)
 	for _, ck := range proto.ConfigChunks {
 		payload := cfg[ck.Offset : int(ck.Offset)+int(ck.Length)]
 		if _, err := c.transact(ctx,
@@ -639,18 +759,19 @@ func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.
 		// 上面是每次实读，配置不一致时这里一定不相等。
 		return cfg, nil
 	}
-	// 背光与点阵位于不同配置分段。只写变化段，点阵操作不结束背光同步。
-	// 最后一段仍须发送：固件用配置区末尾的写入提交整次修改。
+	debugf("写配置：补丁 %v，背光 %v → %v", patch, cfg[2:10], out[2:10])
+	// 背光段没变时不结束背光同步（点阵操作不该打断背光推流）。
 	if !bytes.Equal(cfg[:24], out[:24]) {
-		if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), false); err != nil {
+		if err := c.endKeySync(ctx); err != nil {
 			return proto.Config{}, err
 		}
 	}
+	// 三段全写，没变的段也用刚读到的值写一遍，最后一段提交（真机实测）：
+	// 固件有一块暂存区，写末段时把整块 64 字节一起生效，而不是只生效这次写的段。
+	// 只写变化段的话，暂存区里别人（或更早）写过却没提交的旧段会被一起提交 ——
+	// 比如官方 HUB 设好的背光被旧值盖掉。
 	for _, ck := range proto.ConfigChunks {
 		end := int(ck.Offset) + int(ck.Length)
-		if end != proto.ConfigLen && bytes.Equal(cfg[ck.Offset:end], out[ck.Offset:end]) {
-			continue
-		}
 		if _, err := c.transact(ctx, proto.NewLen(proto.CmdWriteConfig, ck.Offset, ck.Length, out[ck.Offset:end]), false); err != nil {
 			return proto.Config{}, err
 		}
@@ -660,6 +781,26 @@ func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.
 	c.haveCfg = true
 	c.mu.Unlock()
 	return out, nil
+}
+
+// endKeySyncSettle 是结束逐键推流后等固件切回灯效的时间。
+const endKeySyncSettle = 150 * time.Millisecond
+
+// endKeySync 结束逐键推流，并等固件处理完再返回。
+//
+// 固件收到 cmd 47 后会切回它记住的推流前灯效，这一步是异步的：不等它的话，
+// 紧接着写下去的背光配置会被它随后的切换盖掉（真机实测写了 3 读回来是 4）。
+func (c *Controller) endKeySync(ctx context.Context) error {
+	debugf("结束逐键推流（cmd 47）")
+	if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), true); err != nil {
+		return err
+	}
+	select {
+	case <-time.After(endKeySyncSettle):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // Config 返回最近一次读到的配置（没读过就是零值）。
@@ -684,7 +825,8 @@ func (c *Controller) powerInfo(ctx context.Context, force bool) (*Power, error) 
 	if err != nil {
 		return nil, err
 	}
-	if len(b) < 2 {
+	// 全 0 是接收器替睡着的键盘回的包，不是 0% 电量 —— 当真的话会按「电量过低」把灯全灭
+	if len(b) < 2 || (b[0] == 0 && b[1] == 0) {
 		c.mu.Lock()
 		p := c.power
 		c.mu.Unlock()

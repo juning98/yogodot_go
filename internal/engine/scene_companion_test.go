@@ -108,15 +108,38 @@ func TestCompanionStateColors(t *testing.T) {
 }
 
 // 眼睛不特殊化：任何状态都跟身体一起走状态色（无白色特权格）。
-func TestCompanionEyesFollowStateColor(t *testing.T) {
+// 眼睛永远是白的（有亮度起伏），身体按状态色。
+func TestCompanionEyesAreWhite(t *testing.T) {
+	eye := crab.eyes[0]
 	for name, st := range map[string]agent.State{
 		"busy": agent.StateBusy, "wait": agent.StateWait,
 		"ask": agent.StateAsk, "error": agent.StateError,
 	} {
 		g := compFrame("claude-code", crab, st, compColor[st].Float(), 0.06, 0.06)
-		if c := g[0][1]; !sameHue(c, compColor[st].Float()) {
-			t.Errorf("%s: 眼睛应是状态色 %v 的缩放，得到 %v", name, compColor[st].Float(), c)
+		c := g[eye[0]][eye[1]]
+		if c[0] <= 0 || c[0] != c[1] || c[1] != c[2] {
+			t.Errorf("%s: 眼睛应是白色（三个通道相等且不为 0），得到 %v", name, c)
 		}
+	}
+}
+
+// 鲸的肚皮是白的：最后一行的三格白色，身体是状态色。
+func TestWhaleBellyIsWhite(t *testing.T) {
+	whale := compCellsByName["deepseek"]
+	if len(whale.white) == 0 {
+		t.Fatal("鲸没有白色肚皮")
+	}
+	col := compColor[agent.StateBusy].Float()
+	g := compFrame("deepseek", whale, agent.StateBusy, col, 0.3, 0)
+	for _, p := range whale.white {
+		c := g[p[0]][p[1]]
+		if c[0] != c[1] || c[1] != c[2] {
+			t.Errorf("肚皮 %v 应是白色，得到 %v", p, c)
+		}
+	}
+	body := g[2][2]
+	if body[0] == body[2] {
+		t.Errorf("身体应是状态色（蓝），得到 %v", body)
 	}
 }
 
@@ -250,7 +273,7 @@ func TestCompanionIdleBlink(t *testing.T) {
 	col := compColor[agent.StateIdle].Float()
 	open := compFrame("claude-code", crab, agent.StateIdle, col, 3.0, 0)
 	shut := compFrame("claude-code", crab, agent.StateIdle, col, 0.1, 0) // mod 6.4 = 0.1 < 0.28 → 眨眼
-	eye := [2]int{0, 1}                                                  // 'e' 格
+	eye := crab.eyes[0]                                                  // 'e' 格
 	if open[eye[0]][eye[1]] == (color.RGBFloat{}) {
 		t.Fatal("不眨眼时眼睛应亮着")
 	}
@@ -360,5 +383,132 @@ func TestCompanionIdleBreathesToWhite(t *testing.T) {
 	}
 	if white(compFrame("generic", gem, agent.StateIdle, compColor[agent.StateIdle].Float(), 5.25, 0)) > 0 {
 		t.Fatal("空闲呼吸的呼气不该顶到纯白（呼吸幅度不能丢）")
+	}
+}
+
+// 形状绑定：codex 绑到 DeepSeek 鲸后，点阵显示鲸；解绑回到 Codex 自己的形状。
+func TestCompanionFaceBinding(t *testing.T) {
+	st := agent.NewStore()
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:t1", TurnID: "1", Agent: "codex", EventID: "e1"})
+	c := &CompanionScene{Store: st}
+	if name, _ := c.resolve(); name != "codex" {
+		t.Fatalf("未绑定时应显示 codex，实际 %s", name)
+	}
+	c.SetFaces(map[string]string{"codex": "deepseek"})
+	if name, _ := c.resolve(); name != "deepseek" {
+		t.Fatalf("绑定后应显示 deepseek，实际 %s", name)
+	}
+	c.SetFaces(map[string]string{"codex": "no-such-shape"})
+	if name, _ := c.resolve(); name != "generic" {
+		t.Fatalf("绑到不存在的形状应回落宝石，实际 %s", name)
+	}
+	if _, ok := BuiltinShapes()["deepseek"]; !ok {
+		t.Fatal("内置形状缺少 deepseek 鲸")
+	}
+}
+
+// 旋钮选中：期限内显示被选中的会话，而不是优先级最高的那个；取消后恢复。
+func TestCompanionKnobFocus(t *testing.T) {
+	st := agent.NewStore()
+	st.Apply(agent.Event{Name: agent.EvApprovalRequested, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e1", RequestID: "r1"})
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:b", TurnID: "1", Agent: "codex", EventID: "e2"})
+	c := &CompanionScene{Store: st}
+	if name, state := c.resolve(); name != "claude-code" || state != agent.StateWait {
+		t.Fatalf("默认应显示最该处理的会话，实际 %s/%s", name, state)
+	}
+	var codexKey string
+	for _, s := range st.Snapshot().Sessions {
+		if s.Agent == "codex" {
+			codexKey = s.Key
+		}
+	}
+	c.SetFocus(codexKey, time.Minute)
+	if name, state := c.resolve(); name != "codex" || state != agent.StateBusy {
+		t.Fatalf("选中后应显示 codex，实际 %s/%s", name, state)
+	}
+	c.SetFocus("", 0)
+	if name, _ := c.resolve(); name != "claude-code" {
+		t.Fatalf("取消选中后应回到默认，实际 %s", name)
+	}
+}
+
+// 旋钮选中一个还没有会话的 Agent：点阵显示它（按绑定）的脸，空闲态。
+func TestCompanionKnobFocusAgentWithoutSession(t *testing.T) {
+	c := &CompanionScene{Store: agent.NewStore()}
+	c.SetFaces(map[string]string{"codex": "deepseek"})
+	c.SetFocusAgent("codex", time.Minute)
+	if name, st := c.resolve(); name != "deepseek" || st != agent.StateIdle {
+		t.Fatalf("应显示 Codex 绑定的鲸、空闲态，实际 %s/%s", name, st)
+	}
+	c.SetFocusAgent("claude-code", time.Minute)
+	if name, _ := c.resolve(); name != "claude-code" {
+		t.Fatalf("应显示 Claude Code 的脸，实际 %s", name)
+	}
+}
+
+// Claude 小人：暗眼睛在任何非空闲状态都不亮；空闲眨眼时用身体色填上；亮格就是形状本身。
+func TestClawdDarkEyes(t *testing.T) {
+	clawd := compCellsByName["clawd"]
+	if len(clawd.dark) != 2 {
+		t.Fatalf("Claude 小人应有两只暗眼睛，实际 %d", len(clawd.dark))
+	}
+	eye := clawd.dark[0]
+	for name, st := range map[string]agent.State{
+		"busy": agent.StateBusy, "wait": agent.StateWait,
+		"ask": agent.StateAsk, "error": agent.StateError,
+	} {
+		g := compFrame("clawd", clawd, st, compColor[st].Float(), 0.06, 0.06)
+		if c := g[eye[0]][eye[1]]; c != (color.RGBFloat{}) {
+			t.Errorf("%s: 眼睛应是暗的，得到 %v", name, c)
+		}
+	}
+	col := compColor[agent.StateIdle].Float()
+	open := compFrame("clawd", clawd, agent.StateIdle, col, 3.0, 0)
+	shut := compFrame("clawd", clawd, agent.StateIdle, col, 0.1, 0) // mod 6.4 = 0.1 < 0.28 → 眨眼
+	if open[eye[0]][eye[1]] != (color.RGBFloat{}) {
+		t.Error("不眨眼时眼睛应是暗的")
+	}
+	if shut[eye[0]][eye[1]] == (color.RGBFloat{}) {
+		t.Error("眨眼时眼睛应被身体色填上")
+	}
+	art := compShape["clawd"]
+	for r := 0; r < 6; r++ {
+		for c := 0; c < 6; c++ {
+			lit := open[r][c] != (color.RGBFloat{})
+			want := art[r][c] == 'b'
+			if lit != want {
+				t.Errorf("格子 (%d,%d) 亮=%v，形状里是 %q", r, c, lit, art[r][c])
+			}
+		}
+	}
+}
+
+// 旋钮选中一个早就完成的会话：和默认显示一样，完成只演 CompanionHold，之后是空闲，
+// 不让绿色一直挂着；刚完成的仍然显示完成。
+func TestCompanionKnobFocusDoneFallsBackToIdle(t *testing.T) {
+	st := agent.NewStore()
+	old := time.Now().Add(-10 * time.Second).UnixMilli()
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e1", OccurredAt: old - 1000})
+	st.Apply(agent.Event{Name: agent.EvTurnCompleted, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e2", OccurredAt: old})
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:b", TurnID: "1", Agent: "codex", EventID: "e3"})
+	c := &CompanionScene{Store: st}
+	var claudeKey string
+	for _, s := range st.Snapshot().Sessions {
+		if s.Agent == "claude-code" {
+			claudeKey = s.Key
+			if s.State != agent.StateDone {
+				t.Fatalf("前提：claude 会话应是完成态，实际 %s", s.State)
+			}
+		}
+	}
+	c.SetFocus(claudeKey, time.Minute)
+	if name, state := c.resolve(); name != "claude-code" || state != agent.StateIdle {
+		t.Fatalf("10 秒前完成的会话被选中时应显示空闲，实际 %s/%s", name, state)
+	}
+
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "claude-code:a", TurnID: "2", Agent: "claude-code", EventID: "e4"})
+	st.Apply(agent.Event{Name: agent.EvTurnCompleted, SessionID: "claude-code:a", TurnID: "2", Agent: "claude-code", EventID: "e5"})
+	if _, state := c.resolve(); state != agent.StateDone {
+		t.Fatalf("刚完成的会话被选中时应显示完成，实际 %s", state)
 	}
 }

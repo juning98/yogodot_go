@@ -1,0 +1,198 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wednesque/yogod/internal/agent"
+	"github.com/wednesque/yogod/internal/sys"
+)
+
+func TestKnobStepCyclesFromMostUrgent(t *testing.T) {
+	ids := []string{"a", "b", "c"}
+	if i := knobStep(ids, "", sys.KnobPrev); i != 0 {
+		t.Fatalf("第一次转应选最该处理的那个，实际 %d", i)
+	}
+	if i := knobStep(ids, "gone", sys.KnobNext); i != 0 {
+		t.Fatalf("选中的已不在列表里时应回到第一个，实际 %d", i)
+	}
+	if i := knobStep(ids, "c", sys.KnobNext); i != 0 {
+		t.Fatalf("顺时针到底应回到开头，实际 %d", i)
+	}
+	if i := knobStep(ids, "a", sys.KnobPrev); i != 2 {
+		t.Fatalf("逆时针从开头应到末尾，实际 %d", i)
+	}
+	if i := knobStep(ids, "b", sys.KnobNext); i != 2 {
+		t.Fatalf("顺时针应往后一格，实际 %d", i)
+	}
+}
+
+func targetIDs(ts []knobTarget) []string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = t.id
+	}
+	return out
+}
+
+// 没有任何会话时也能在 Claude Code 和 Codex 之间切换。
+func TestKnobTargetsAlwaysListBothAgents(t *testing.T) {
+	got := targetIDs(knobTargets(agent.Snapshot{}))
+	if len(got) != 2 || got[0] != "a:claude-code" || got[1] != "a:codex" {
+		t.Fatalf("没有会话时应列出两个 Agent，实际 %v", got)
+	}
+}
+
+// 在等你的会话排最前；每个 Agent 再列一项（取它最近的会话），已有会话在等的 Agent 不重复。
+func TestKnobTargetsWaitingFirstThenAgents(t *testing.T) {
+	snap := agent.Snapshot{Sessions: []agent.Session{
+		{Key: "k-claude-wait", Agent: "claude-code", State: agent.StateWait, At: 10},
+		{Key: "k-codex-old", Agent: "codex", State: agent.StateIdle, At: 5},
+		{Key: "k-codex-new", Agent: "codex", State: agent.StateBusy, At: 9},
+		{Key: "k-claude-busy", Agent: "claude-code", State: agent.StateBusy, At: 8},
+		{Key: "k-oc", Agent: "opencode", State: agent.StateIdle, At: 1},
+	}}
+	got := targetIDs(knobTargets(snap))
+	want := []string{"s:k-claude-wait", "s:k-codex-new", "s:k-oc"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("旋钮列表 = %v，想要 %v", got, want)
+	}
+}
+
+func TestJumpPlan(t *testing.T) {
+	cases := []struct {
+		t            knobTarget
+		link, bundle string
+		exes         []string
+	}{
+		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last", "com.anthropic.claudefordesktop", []string{"claude.exe"}},
+		{knobTarget{agent: "codex"}, "", "com.openai.codex", []string{"codex.exe", "chatgpt.exe"}},
+		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1", "com.openai.codex", []string{"codex.exe", "chatgpt.exe"}},
+		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1", "com.anthropic.claudefordesktop", []string{"claude.exe"}},
+		{knobTarget{agent: "cursor"}, "", "", nil},
+	}
+	for _, c := range cases {
+		link, app := jumpPlan(c.t)
+		if link != c.link || app.BundleID != c.bundle || strings.Join(app.Exes, ",") != strings.Join(c.exes, ",") {
+			t.Errorf("jumpPlan(%s) = %q, %+v；想要 %q, %q, %v", c.t.agent, link, app, c.link, c.bundle, c.exes)
+		}
+	}
+}
+
+// 按下旋钮：先发深链接再切窗口；只有 Agent、没链接、又没开窗口时才启动应用。
+func TestKnobJump(t *testing.T) {
+	type call struct{ kind, arg string }
+	run := func(target knobTarget, shown bool) (string, []call) {
+		var calls []call
+		k := &knob{
+			openLink: func(l string) error { calls = append(calls, call{"link", l}); return nil },
+			activate: func(a sys.App) (bool, error) { calls = append(calls, call{"activate", a.BundleID}); return shown, nil },
+			launch:   func(a sys.App) error { calls = append(calls, call{"launch", a.Launch}); return nil },
+		}
+		return k.jump(target), calls
+	}
+	sess := &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1", Name: "proj"}
+	note, calls := run(knobTarget{agent: "claude-code", session: sess}, true)
+	if len(calls) != 2 || calls[0] != (call{"link", "claude://code/continue?session=s1"}) || calls[1] != (call{"activate", "com.anthropic.claudefordesktop"}) {
+		t.Errorf("会话：应先发链接再切窗口，实际 %v", calls)
+	}
+	if !strings.HasPrefix(note, "已跳到") {
+		t.Errorf("提示不对：%q", note)
+	}
+	// Codex 只有 Agent、窗口不在：启动它
+	_, calls = run(knobTarget{agent: "codex"}, false)
+	if len(calls) != 2 || calls[0].kind != "activate" || calls[1] != (call{"launch", "codex://"}) {
+		t.Errorf("Codex 没开窗口时应启动，实际 %v", calls)
+	}
+	// Codex 窗口在：只切过去，不再启动
+	_, calls = run(knobTarget{agent: "codex"}, true)
+	if len(calls) != 1 || calls[0].kind != "activate" {
+		t.Errorf("Codex 窗口在时只切窗口，实际 %v", calls)
+	}
+	// 有链接时即使没找到窗口也不另外启动（链接本身会拉起应用）
+	_, calls = run(knobTarget{agent: "claude-code", session: sess}, false)
+	for _, c := range calls {
+		if c.kind == "launch" {
+			t.Errorf("有链接时不应再启动应用，实际 %v", calls)
+		}
+	}
+	// 不认识的工具
+	if note, calls := run(knobTarget{agent: "cursor"}, false); len(calls) != 0 || !strings.Contains(note, "不知道怎么打开") {
+		t.Errorf("不认识的工具：%q %v", note, calls)
+	}
+}
+
+func TestJumpURL(t *testing.T) {
+	cases := []struct {
+		s    agent.Session
+		want string
+	}{
+		{agent.Session{Agent: "claude-code", SessionID: "claude-code:ca2a4df8-37ca"}, "claude://code/continue?session=ca2a4df8-37ca"},
+		{agent.Session{Agent: "codex", SessionID: "codex:019b-thread"}, "codex://threads/019b-thread"},
+		{agent.Session{Agent: "claude-code", SessionID: "claude-code:"}, "claude://code/needs-input"},
+		{agent.Session{Agent: "cursor", SessionID: "cursor:x"}, ""},
+		// 前缀不是自己的工具名：整段当原生 id
+		{agent.Session{Agent: "codex", SessionID: "raw:id"}, "codex://threads/raw:id"},
+	}
+	for _, c := range cases {
+		if got := jumpURL(c.s); got != c.want {
+			t.Errorf("jumpURL(%s/%s) = %q，想要 %q", c.s.Agent, c.s.SessionID, got, c.want)
+		}
+	}
+}
+
+func TestWaitingStates(t *testing.T) {
+	for st, want := range map[agent.State]bool{
+		agent.StateWait: true, agent.StateAsk: true, agent.StateError: true,
+		agent.StateBusy: false, agent.StateIdle: false, agent.StateDone: false,
+	} {
+		if waiting(agent.Session{State: st}) != want {
+			t.Errorf("%s 是否算在等你：想要 %v", st, want)
+		}
+	}
+}
+
+// 回归：handle 持着 mu 时会广播状态，广播又回头读选中项 —— selected 不能等 mu。
+func TestKnobSelectedDoesNotWaitForHandle(t *testing.T) {
+	k := &knob{}
+	k.sel.Store("s1")
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	done := make(chan string, 1)
+	go func() { done <- k.selected() }()
+	select {
+	case got := <-done:
+		if got != "s1" {
+			t.Fatalf("selected = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("selected 在 handle 持锁时卡住了（会死锁）")
+	}
+}
+
+// 第一次转从点阵上正显示的会话出发：不会先「选中」屏幕上已经是它的那一项。
+func TestKnobStartsFromDisplayedItem(t *testing.T) {
+	claude := agent.Session{Key: "k-claude", Agent: "claude-code", State: agent.StateBusy, At: 9}
+	snap := agent.Snapshot{Sessions: []agent.Session{claude}, Top: &claude}
+	targets := knobTargets(snap)
+	k := &knob{}
+	cur := k.currentLocked(targets, snap)
+	if cur != "s:k-claude" {
+		t.Fatalf("当前显示的应是 Claude 会话，实际 %q", cur)
+	}
+	ids := targetIDs(targets)
+	if got := ids[knobStep(ids, cur, sys.KnobNext)]; got != "a:codex" {
+		t.Fatalf("第一次右转应到 Codex，实际 %s", got)
+	}
+	// 选中过期后回到「显示的是最顶上的会话」
+	k.sel.Store("a:codex")
+	k.selAt.Store(time.Now().Add(-2 * knobFocus).UnixNano())
+	if cur := k.currentLocked(targets, snap); cur != "s:k-claude" {
+		t.Fatalf("选中过期后应从显示的会话出发，实际 %q", cur)
+	}
+	k.selAt.Store(time.Now().UnixNano())
+	if cur := k.currentLocked(targets, snap); cur != "a:codex" {
+		t.Fatalf("显示期内应从选中项出发，实际 %q", cur)
+	}
+}

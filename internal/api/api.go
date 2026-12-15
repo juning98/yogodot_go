@@ -44,7 +44,8 @@ type Deps struct {
 	SwitchTheme func(id string, dynamic bool) error
 	// SetPattern 由 main 提供：图案库单选（"" 还原主题默认点阵）。
 	SetPattern func(id string) error
-	// SetKBEffect 由 main 提供：切原厂键盘灯效（-1 = 用主题配色）。
+	// SetKBEffect 由 main 提供：切原厂键盘灯效（-1 = 用主题配色，
+	// device.EffectKeyboardOwn = 背光归键盘自己、只控制点阵）。
 	SetKBEffect func(id int) error
 	// SetTypingGuard 由 main 提供：打字保护开关的实时生效钩子
 	// （Settings 落盘由 Save 负责，这里只更新引擎侧的判定）。
@@ -52,6 +53,12 @@ type Deps struct {
 	SetTypingGuard func(on bool)
 	// SetIdleAgent 由 main 提供：空闲时显示的工具形状（"" / "auto" = 跟随会话）。
 	SetIdleAgent func(id string)
+	// SetFaces 由 main 提供：「工具 → 形状」绑定（整体替换）。
+	SetFaces func(map[string]string)
+	// Knob 由 main 提供：执行一次旋钮动作（"prev" / "next" / "press"），返回说明。
+	Knob func(action string) (string, error)
+	// KnobSel 由 main 提供：旋钮当前选中的会话 key。
+	KnobSel func() string
 	// ApplyOutput 只发布全局参数，所有场景共用。
 	ApplyOutput func()
 	// SetIdlePolicy 由 main 提供：熄屏策略的热更新钩子（省电监视器阈值）。
@@ -125,6 +132,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/theme", s.handleTheme)
 	s.mux.HandleFunc("/api/brightness", s.handleBrightness)
 	s.mux.HandleFunc("/api/keyboard", s.handleKeyboard)
+	s.mux.HandleFunc("/api/knob", s.handleKnob)
 	s.mux.HandleFunc("/api/pomodoro", s.handlePomodoro)
 	s.mux.HandleFunc("/api/sessions", s.handleSessions)
 	s.mux.HandleFunc("/api/events", s.handleEvents)
@@ -162,7 +170,8 @@ type State struct {
 	Sessions  []SessionBrief      `json:"sessions"`
 	Top       *SessionBrief       `json:"top,omitempty"`
 	SceneID   string              `json:"sceneId"`
-	// KBEffect 是当前生效的原厂键盘灯效 id；-1 表示走主题逐键配色。
+	// KBEffect 是当前生效的原厂键盘灯效 id；-1 表示走主题逐键配色，
+	// -2（device.EffectKeyboardOwn）表示背光归键盘自己。
 	KBEffect int `json:"kbEffect"`
 	// Pattern 是当前图案库单选图案 id；空串 = 点阵走主题默认。
 	Pattern string `json:"pattern"`
@@ -170,6 +179,8 @@ type State struct {
 	ExePath string `json:"exePath"`
 	// Version 是发布版本号（控制台页脚显示）。
 	Version string `json:"version"`
+	// KnobSel 是旋钮当前选中的会话 key；空串 = 没选。
+	KnobSel string `json:"knobSel"`
 }
 
 func (s *Server) state() State {
@@ -196,6 +207,9 @@ func (s *Server) state() State {
 	st.Pattern = cfg.Pattern
 	st.ExePath = s.d.ExePath
 	st.Version = s.d.Version
+	if s.d.KnobSel != nil {
+		st.KnobSel = s.d.KnobSel()
+	}
 
 	snap := s.d.Agent.Snapshot()
 	for _, r := range snap.Sessions {
@@ -317,14 +331,18 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []brief{}
 	// 固定顺序，页面稳定
-	for _, id := range []string{"claude-code", "codex", "opencode"} {
+	for _, id := range engine.BuiltinShapeOrder {
 		art := engine.BuiltinShapes()[id]
 		out = append(out, brief{
 			ID: id, Name: engine.BuiltinShapeNames[id],
 			Art: artRows(art), Builtin: true,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"agents": out})
+	faces := s.d.Settings.Snapshot().CompanionFaces
+	if faces == nil {
+		faces = map[string]string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": out, "faces": faces})
 }
 
 // artRows 把 [6]string 转成 JSON 友好的 []string。
@@ -511,6 +529,7 @@ func (s *Server) handleKeyboard(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// -1 = 主题逐键配色，device.EffectKeyboardOwn = 背光归键盘自己，其余负数按 -1 处理
 	if s.d.SetKBEffect == nil {
 		http.Error(w, "这个服务没接设备控制", http.StatusNotImplemented)
 		return
@@ -523,6 +542,37 @@ func (s *Server) handleKeyboard(w http.ResponseWriter, r *http.Request) {
 	// 页面全靠 SSE 更新 —— 这里必须自己推一次，否则页面停在旧选择。
 	s.Broadcast()
 	writeJSON(w, http.StatusOK, s.state())
+}
+
+// handleKnob 执行一次旋钮动作：{"action":"prev"|"next"|"press"}。
+// 和键盘旋钮（F18/F19/F20）走同一条路，页面按钮和测试也用它。
+func (s *Server) handleKnob(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "只支持 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Action string `json:"action"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	switch req.Action {
+	case "prev", "next", "press":
+	default:
+		http.Error(w, "action 必须是 prev / next / press", http.StatusBadRequest)
+		return
+	}
+	if s.d.Knob == nil {
+		http.Error(w, "这个服务没接旋钮", http.StatusNotImplemented)
+		return
+	}
+	note, err := s.d.Knob(req.Action)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note, "selected": s.state().KnobSel})
 }
 
 func (s *Server) handlePomodoro(w http.ResponseWriter, r *http.Request) {
@@ -600,6 +650,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		TypingGuard *bool              `json:"typing_guard"`
 		RateTier    *int               `json:"rate_tier"`
 		IdleAgent   *string            `json:"idle_agent"`
+		Faces       map[string]string  `json:"companion_faces"`
 		Outputs     *struct {
 			Dot  *bool `json:"dot"`
 			Keys *bool `json:"keys"`
@@ -645,6 +696,22 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		*req.IdleAgent = id
 	}
+	// 形状绑定整体替换：键是工具 id，值是内置形状或 generic；空值表示解绑
+	var faces map[string]string
+	if req.Faces != nil {
+		faces = map[string]string{}
+		for k, v := range req.Faces {
+			v = strings.TrimSpace(v)
+			if strings.TrimSpace(k) == "" || v == "" {
+				continue
+			}
+			if _, ok := engine.BuiltinShapes()[v]; !ok {
+				http.Error(w, "没有形状 "+v, 400)
+				return
+			}
+			faces[agent.NormalizeName(k)] = v
+		}
+	}
 	before := s.d.Settings.Snapshot()
 	s.d.Settings.Update(func(c *store.Settings) {
 		if req.Calib != nil {
@@ -661,6 +728,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.IdleAgent != nil {
 			c.IdleAgent = *req.IdleAgent
+		}
+		if faces != nil {
+			c.CompanionFaces = faces
 		}
 		if req.Outputs != nil {
 			if req.Outputs.Dot != nil {
@@ -687,6 +757,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IdleAgent != nil && s.d.SetIdleAgent != nil {
 		s.d.SetIdleAgent(*req.IdleAgent)
+	}
+	if faces != nil && s.d.SetFaces != nil {
+		s.d.SetFaces(faces)
 	}
 	s.Broadcast()
 	writeJSON(w, http.StatusOK, s.d.Settings.Snapshot())

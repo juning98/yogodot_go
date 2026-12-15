@@ -4,7 +4,7 @@
 成套变色，Coding 伴侣还会把 AI 工具的工作状态实时摆上键盘。绿色单文件，解压即用，
 不碰固件，也用不着官方驱动。
 
-**Windows 免安装 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
+**Windows 免安装 · macOS 源码构建 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
 Python 原项目：[yogodot](https://github.com/Wednesque/yogodot)
 
 ![yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊](docs/img/console-theme.png)
@@ -50,8 +50,8 @@ exe 没有代码签名证书就会这样，并非报毒。展开「更多信息�
 
 ## Coding 伴侣
 
-点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Codex / OpenCode
-三张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
+点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Claude 小人 / Codex /
+OpenCode / DeepSeek 鲸五张脸，其余工具共用一颗宝石兜底 —— **任何客户端接进来就有完整灯语**：
 
 | 状态 | 颜色 | 动效 |
 |---|---|---|
@@ -75,6 +75,37 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 适配器**通用、不绑厂商**：只认事件名，`--agent` 只是给会话命名的自由字符串。
 不在表里的工具照样能接 —— 协议是开放的 `POST /api/events`。
 
+**形状绑定**：「Coding 伴侣」页的「形状绑定」里，可以给每个工具挑一张脸，和谁在跑无关
+—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 换成照官方形象画的「Claude 小人」（黑眼睛、小手、短腿）。绑定存在 `settings.json` 的
+`companion_faces` 里。
+
+**旋钮**（macOS、Windows）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：
+
+| 旋钮 | 组合键（HUB 用宏发） | 单键（键位表里有时） |
+|---|---|---|
+| 左转 | Ctrl+Alt+Win+F10（macOS 上是 Ctrl+Option+⌘） | F18 |
+| 右转 | Ctrl+Alt+Win+F9 | F19 |
+| 按下 | Ctrl+Alt+Win+F8 | F20 |
+
+HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt、Left Win、F10（F9 / F8），
+再按相反顺序逐个抬起，然后绑到旋钮上。宏里每个按下的键都要有对应的抬起，否则修饰键会卡住。
+同一组宏两边都能用：HUB 里的 Win 在 macOS 上就是 ⌘。
+不用 F11 / F12：macOS 默认把 F11 当「显示桌面」，HUB 录宏时收不到这个键。
+
+- 转动：先在**等你处理**的会话（等你授权 / 等你补充 / 出错）之间切换，再到每个 Agent
+  （Claude Code、Codex 总会列出，其它出现过的工具排在后面）—— 没有会话在等时也能在它们
+  之间切；点阵屏显示选中的那张脸。第一次转先选最该处理的，不在伴侣场景时自动切过去
+- 按下：跳到选中会话所在的应用 —— Claude Code 桌面版用
+  `claude://code/continue?session=<会话 id>`，Codex 桌面版用 `codex://threads/<线程 id>`；
+  只选了 Agent（yogod 还没收到它的会话）就打开它最近的会话（Claude）或应用本身（Codex）；
+  没选就跳最该处理的那个。发完链接再把应用窗口切到前台：macOS 上窗口在别的桌面也会切过去；
+  Windows 上按进程名（`claude.exe`；Codex 认 `codex.exe` 和 `chatgpt.exe`）找主窗口，
+  最小化的先还原
+
+热键用系统的全局热键接口注册，只认这三个键，不需要「输入监控」或「辅助功能」授权；
+控制台「Coding 伴侣」页底部的三个按钮、`POST /api/knob` 效果相同。
+Codex 要发授权事件，hook 里需要挂上 `PermissionRequest`。
+
 三条硬规则（有测试盯着）：
 
 1. **绝不阻塞工具** —— 超时 350ms、失败重试一次、任何错误吞掉、永远 exit 0
@@ -88,8 +119,14 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 
 ![键盘页：背光来源与原厂灯效库](docs/img/console-keyboard.png)
 
-「键盘」页的两个关键选择：
+「键盘」页的关键选择：
 
+- **只控制点阵屏**：打开后 yogod 只管点阵屏，背光、宏和按键全按官方 HUB 里的设置走 ——
+  不写背光配置、不推背光帧，番茄钟、锁屏、离开、低电量也不碰背光。菜单栏菜单里也有这一项。
+  进入这个模式时看到的背光（HUB 设的）会存成 `backlight.own`；以后背光如果停在 yogod
+  留下的逐键推流模式，就把它写回去（没有时用第一次启动备份的 `config.bak`）。
+  背光不在推流时 yogod 一个背光包都不发 —— 连「结束逐键推流」也不发：固件收到它会切回
+  推流前记住的旧灯效。
 - **背光来源**：主题配色（逐键推流，和点阵成套）或原厂灯效（固件驱动，零推帧）。
 - **动态 / 静态**：静态 = 点阵和背光都定格，最省电。
 
@@ -114,8 +151,10 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 出厂显示；下次启动软件会重新接管，不用手动补。
 
 **跟 ATK HUB 冲突吗？**
-二选一。两边同时写同一把键盘，画面会互相覆盖、谁也显示不稳。
-yogod 被抢走后其实能自己夺回来，但日常还是建议只留一个。
+推荐用法：用 HUB 设好宏、按键和灯光后退出 HUB，yogod 打开「只控制点阵屏」，只管点阵。
+两边同时和键盘通信时，双方的回包会串号。yogod 读配置只认序号、命令、偏移都对上的回包，
+一旦看到不是自己发的读写配置回包就暂停发送 10 秒，等 HUB 停下再继续 ——
+但 HUB 那边可能拿错 yogod 的回包，所以改设置时还是先退出 yogod 或别让两边同时动。
 
 **键盘完全没反应了？**
 先排查最普遍的三个原因：键盘没电、电源没开、档位停在蓝牙。判断方法很简单 ——
@@ -127,7 +166,7 @@ yogod 被抢走后其实能自己夺回来，但日常还是建议只留一个�
 
 ## 已知限制
 
-- 仅支持 Windows；手边只有 YOGO 75 PRO 可测 —— 同厂其他带像素屏的型号协议理论上相近，
+- Windows 有现成的 exe；macOS 需要从源码构建（见下方「构建 → macOS」）。手边只有 YOGO 75 PRO 可测 —— 同厂其他带像素屏的型号协议理论上相近，
   试成了欢迎来 issue 里报个喜
 - 蓝牙模式不可控（固件不开放灯控通道）
 - 画面靠实时推流维持，软件需要常驻；锁屏和离开会自动熄灯，不用担心耗电
@@ -186,12 +225,13 @@ POST /api/scene            {id}                  切场景（theme/pomodoro/comp
 POST /api/theme            {id, dynamic}         切主题
 POST /api/pattern          {id}                  图案单选（空串还原）
 POST /api/brightness       {dot, keys}           亮度（只压设备，不压预览）
-POST /api/keyboard         {id}                  原厂灯效（-1 = 主题配色）
+POST /api/keyboard         {id}                  原厂灯效（-1 = 主题配色，-2 = 只控制点阵屏）
+POST /api/knob             {action}              旋钮：prev / next / press
 POST /api/pomodoro         {action, preset?}     start/pause/skip/reset
 POST /api/events           伴侣标准事件（GET = SSE 帧与状态流）
 GET  /api/sessions         会话列表
 POST /api/sessions         清会话
-GET/POST /api/settings     配置（输出开关/校准/熄屏/推帧档位/输入保护/空闲形状）
+GET/POST /api/settings     配置（输出开关/校准/熄屏/推帧档位/输入保护/空闲形状/形状绑定）
 ```
 
 `/kb/*` 保留了一套兼容层（`status` / `power` / `readcfg` / `config` / `dotmode` /
@@ -224,6 +264,33 @@ go build -trimpath -ldflags="-s -w -H windowsgui" -o yogod.exe ./cmd/yogod
 **零第三方依赖**，只用标准库 + `syscall`/`unsafe` 直调 setupapi / hid / user32 /
 shell32。不需要 cgo、hidapi、WebView2。编译产物约 7 MB 单文件（其中约 4 MB 是
 `net/http` 带进来的 TLS 栈 —— 本地服务用不到，但 Go 无法只编译 HTTP/1，可接受）。
+
+### macOS
+
+```bash
+go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod   # 需要 Xcode 命令行工具（cgo）
+./yogod serve
+
+# 在 Apple Silicon 上给 Intel Mac 出包：交叉编译默认关 cgo，要显式打开
+CGO_ENABLED=1 GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o yogod-amd64 ./cmd/yogod
+```
+
+用作登录项时，重新编译后给它一个固定的签名标识，否则 macOS 可能因为登录项记住的是旧文件
+而拒绝启动（launchd 日志里是 `Launch Constraint Violation`）：
+
+```bash
+rm -f yogod && go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod
+codesign -s - -f -i io.github.yogod yogod
+launchctl bootout gui/$(id -u)/io.github.yogod; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.yogod.plist
+```
+
+macOS 版走 IOKit 访问厂商口（FF60/61），不独占设备，也不需要「输入监控」授权；
+常驻时在菜单栏出现图标，点开是同一套菜单。数据在 `~/Library/Application Support/yogod`，
+菜单里的「开机自启」写的是 `~/Library/LaunchAgents/io.github.yogod.plist`（下次登录生效）。
+空闲、锁屏和打字检测用系统的事件计时，不装键盘钩子。
+macOS 版用 cgo 调系统自带的 IOKit / CoreGraphics / Cocoa，同样没有第三方库。
+
+排查设备通信时可以 `YOGO_DEBUG=1 yogod serve` 启动，日志会记下每次配置写入和模式应用。
 
 ## 安全护栏
 
@@ -305,7 +372,7 @@ cmd/yogod/            命令行入口与装配（serve 的依赖注入都在这�
 internal/proto/       报文与配置字节布局（纯函数，零依赖）
 internal/color/       灯珠调色：ledize / 增益 / 饱和度 / EQL / RGB565
 internal/frame/       点阵帧(108B) 与逐键帧(168B) 的编码
-internal/hid/         Windows HID：SetupAPI 枚举 + overlapped 读写
+internal/hid/         HID 传输：Windows 走 SetupAPI + overlapped 读写，macOS 走 IOKit
 internal/device/      串行设备事务、整帧写入、配置回读、电量、原厂灯效表
 internal/engine/      帧泵、Scene 接口、独立输出调度、预览快照
 internal/theme/       调色板、构图原语、24 套移植主题 + 4 套原生、48 张图案
@@ -313,7 +380,7 @@ internal/store/       settings.json（单一来源、原子写、可迁移）
 internal/agent/       伴侣事件的状态机
 internal/companion/   hook 适配器（通用、白名单、只连本机、绝不阻塞）
 internal/api/         HTTP + SSE + /kb/* 兼容层 + 嵌入式控制台
-internal/sys/         空闲 / 锁屏 / 托盘 / 自启 / 单实例 / Job Object
+internal/sys/         空闲 / 锁屏 / 托盘（macOS 菜单栏）/ 自启 / 单实例 / Job Object
 testdata/             对拍数据生成脚本与产物
 docs/design/          控制台设计稿与截图工具（shot.mjs）
 docs/img/             README / 官网配图（真机控制台截图）
