@@ -47,6 +47,30 @@ const (
 // ErrNotConnected 表示设备不可用。
 var ErrNotConnected = errors.New("device: 未连接")
 
+// ErrShared 表示另一个程序（如官方 HUB）正在读写键盘配置：yogod 暂停发送，
+// 免得双方的回包串号 —— 拿错回包再写回配置，会把键盘配置写坏。
+// 只有不是自己发的读写配置回包才算「别的程序」，画面和电量的回包不参与判断。
+var ErrShared = errors.New("device: 另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送")
+
+// SharedBackoff 是看到别的程序的回包后，yogod 暂停发送多久。
+const SharedBackoff = 10 * time.Second
+
+// pendingReq 是一条在等回包的请求。读配置的回包必须序号、命令、偏移都对上才算数：
+// 别的程序（官方 HUB）用的也是 1..250 的序号，只认序号会把它的回包当成自己的。
+type pendingReq struct {
+	ch  chan []byte
+	cmd proto.Cmd
+	off uint16
+}
+
+// sentReq 记最近发出的请求，用来认出自己迟到的回包（不算别的程序的）。
+type sentReq struct {
+	seq byte
+	cmd proto.Cmd
+	off uint16
+	at  time.Time
+}
+
 // RateTier 是用户可选的推帧档位。
 //
 // 每一档都在真机上用 yogod bench 爬坡验证过（有线与 2.4G 各一遍）。
@@ -118,17 +142,21 @@ type Controller struct {
 	info hid.Interface
 	seq  proto.SeqRing
 
-	pending  map[byte]chan []byte
-	lastHand time.Time
-	awake    bool
-	lastErr  string
-	haveCfg  bool
-	lastCfg  proto.Config
-	power    *Power
-	powerAt  time.Time
-	closed   bool
-	stopRead chan struct{}
-	readDone chan struct{}
+	pending map[byte]pendingReq
+	recent  [64]sentReq // 环形，最近发出的请求
+	recentN int
+	// sharedUntil 之前有别的程序在和键盘通信：transact 一律不发。
+	sharedUntil time.Time
+	lastHand    time.Time
+	awake       bool
+	lastErr     string
+	haveCfg     bool
+	lastCfg     proto.Config
+	power       *Power
+	powerAt     time.Time
+	closed      bool
+	stopRead    chan struct{}
+	readDone    chan struct{}
 
 	workOnce    sync.Once
 	work        chan func()
@@ -207,7 +235,7 @@ func (c *Controller) attach(it hid.Interface) error {
 	c.generation.Add(1)
 	c.appliedMode = nil
 	c.info = info
-	c.pending = make(map[byte]chan []byte)
+	c.pending = make(map[byte]pendingReq)
 	c.stopRead = make(chan struct{})
 	c.readDone = make(chan struct{})
 	done := c.readDone
@@ -255,12 +283,16 @@ func (c *Controller) Status() Status {
 		p := *c.power
 		power = &p
 	}
+	errText := c.lastErr
+	if time.Now().Before(c.sharedUntil) {
+		errText = "另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送"
+	}
 	return Status{
 		Connected: c.link != nil && !c.closed,
 		Awake:     c.awake,
 		Product:   c.info.Product,
 		Wired:     !c.info.IsDongle(),
-		Error:     c.lastErr,
+		Error:     errText,
 		Power:     power,
 	}
 }
@@ -435,23 +467,78 @@ func (c *Controller) readLoop(done chan struct{}) {
 			c.mu.Unlock()
 			return
 		}
-		if len(b) < proto.HeaderLen {
-			continue
-		}
-		p, ok := proto.Unmarshal(b)
-		if !ok {
-			continue
-		}
-		c.mu.Lock()
-		ch, hit := c.pending[p.Seq]
-		c.mu.Unlock()
-		if hit {
-			select {
-			case ch <- p.Data[:]:
-			default: // 已经有人收过了
-			}
+		c.handleReply(b)
+	}
+}
+
+// handleReply 把一包回包交给在等它的请求。序号、命令、偏移都对上才投递；
+// 不是自己发的（也不是自己迟到的回包）就说明别的程序在和键盘通信，暂停发送。
+func (c *Controller) handleReply(b []byte) {
+	if len(b) < proto.HeaderLen {
+		return
+	}
+	p, ok := proto.Unmarshal(b)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	req, hit := c.pending[p.Seq]
+	mine := hit && replyMatches(req, p)
+	foreign := !mine && isConfigCmd(p.Cmd) && !c.sentRecentlyLocked(p)
+	if foreign {
+		c.sharedUntil = time.Now().Add(SharedBackoff)
+	}
+	c.mu.Unlock()
+	if mine {
+		select {
+		case req.ch <- p.Data[:]:
+		default: // 已经有人收过了
 		}
 	}
+}
+
+// isConfigCmd 报告是不是读写配置区的命令。
+func isConfigCmd(c proto.Cmd) bool { return c == proto.CmdReadConfig || c == proto.CmdWriteConfig }
+
+// replyMatches 判断回包是不是这条请求的。
+//
+// 读配置必须序号、命令、偏移都对上（真机实测回包原样回显这三项）：拿错一段配置再写回去，
+// 会把键盘配置写坏。其它命令只认序号，和以前一样 —— 它们的回显格式没有逐条实测，
+// 收紧了反而可能把自己的回包丢掉。
+func replyMatches(req pendingReq, p proto.Packet) bool {
+	if req.cmd == proto.CmdReadConfig {
+		return p.Cmd == req.cmd && p.Offset == req.off
+	}
+	return true
+}
+
+// rememberSentLocked 记下一条发出的请求。调用方持有 c.mu。
+func (c *Controller) rememberSentLocked(p proto.Packet) {
+	c.recent[c.recentN%len(c.recent)] = sentReq{seq: p.Seq, cmd: p.Cmd, off: p.Offset, at: time.Now()}
+	c.recentN++
+}
+
+// sentRecentlyLocked 判断一包配置回包是不是自己几秒内发过的请求的（迟到的回包、
+// 写配置的回包）。读配置还要对上偏移；写配置的回显没有实测，只看序号和命令。
+func (c *Controller) sentRecentlyLocked(p proto.Packet) bool {
+	cutoff := time.Now().Add(-5 * time.Second)
+	for _, r := range c.recent {
+		if r.seq != p.Seq || r.cmd != p.Cmd || !r.at.After(cutoff) {
+			continue
+		}
+		if p.Cmd == proto.CmdReadConfig && r.off != p.Offset {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// Shared 报告是否有别的程序正在和键盘通信（yogod 正在让路）。
+func (c *Controller) Shared() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Now().Before(c.sharedUntil)
 }
 
 // ── 发 ────────────────────────────────────────────────────────────
@@ -463,12 +550,17 @@ func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) 
 		c.mu.Unlock()
 		return nil, ErrNotConnected
 	}
+	if time.Now().Before(c.sharedUntil) {
+		c.mu.Unlock()
+		return nil, ErrShared
+	}
 	pkt.Seq = c.seq.Next()
+	c.rememberSentLocked(pkt)
 
 	var ch chan []byte
 	if wait {
 		ch = make(chan []byte, 1)
-		c.pending[pkt.Seq] = ch
+		c.pending[pkt.Seq] = pendingReq{ch: ch, cmd: pkt.Cmd, off: pkt.Offset}
 	}
 	link := c.link
 	c.mu.Unlock()

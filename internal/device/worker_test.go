@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -52,7 +53,7 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 	}
 	if reply != nil {
 		f.c.mu.Lock()
-		ch := f.c.pending[p.Seq]
+		ch := f.c.pending[p.Seq].ch
 		f.c.mu.Unlock()
 		if ch != nil {
 			ch <- reply
@@ -66,7 +67,7 @@ func fakeController(t *testing.T) (*Controller, *fakeLink) {
 	t.Helper()
 	done := make(chan struct{})
 	close(done)
-	c := &Controller{pending: map[byte]chan []byte{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
+	c := &Controller{pending: map[byte]pendingReq{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
 	f := &fakeLink{c: c}
 	c.link = f
 	t.Cleanup(func() { _ = c.Close() })
@@ -327,5 +328,109 @@ func TestKeyboardOwnRestoresOnlyFromStreamMode(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func replyBytes(t *testing.T, cmd proto.Cmd, off uint16, length byte, seq byte, data []byte) []byte {
+	t.Helper()
+	p := proto.NewLen(cmd, off, length, data)
+	p.Seq = seq
+	raw, err := p.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw[:]
+}
+
+// 回包要序号、命令、偏移都对上：别的程序（官方 HUB）同序号的回包不能被当成自己的，
+// 看到它还要暂停发送；自己迟到的回包不算别人的。
+func TestRepliesMustMatchAndForeignTrafficPausesSending(t *testing.T) {
+	c, _ := fakeController(t)
+	ch := make(chan []byte, 1)
+	c.mu.Lock()
+	c.pending[7] = pendingReq{ch: ch, cmd: proto.CmdReadConfig, off: 0}
+	c.mu.Unlock()
+
+	// HUB 读的是 offset 24，序号碰巧也是 7
+	c.handleReply(replyBytes(t, proto.CmdReadConfig, 24, 24, 7, []byte{9, 9, 9}))
+	select {
+	case b := <-ch:
+		t.Fatalf("别的程序的回包被当成自己的：%v", b[:3])
+	default:
+	}
+	if !c.Shared() {
+		t.Fatal("看到别的程序的回包后应暂停发送")
+	}
+	if _, err := c.transact(context.Background(), proto.New(proto.CmdPowerInfo, 0, nil), false); !errors.Is(err, ErrShared) {
+		t.Fatalf("暂停期间 transact 应返回 ErrShared，实际 %v", err)
+	}
+
+	// 对上的回包照常投递
+	c.handleReply(replyBytes(t, proto.CmdReadConfig, 0, 24, 7, []byte{4, 100}))
+	select {
+	case b := <-ch:
+		if b[0] != 4 || b[1] != 100 {
+			t.Fatalf("投递的数据不对：%v", b[:2])
+		}
+	default:
+		t.Fatal("对上的回包没有投递")
+	}
+}
+
+func TestOwnLateReplyIsNotForeign(t *testing.T) {
+	c, _ := fakeController(t)
+	c.mu.Lock()
+	c.rememberSentLocked(proto.Packet{Cmd: proto.CmdMatrix, Offset: 48, Seq: 12})
+	c.mu.Unlock()
+	c.handleReply(replyBytes(t, proto.CmdMatrix, 48, 24, 12, nil))
+	if c.Shared() {
+		t.Fatal("自己发过的请求的回包（写命令回包、迟到回包）不应判成别的程序")
+	}
+}
+
+// 读配置以外的命令只认序号：电量回包的偏移和请求不一样也照收（回显格式没逐条实测）。
+func TestNonConfigRepliesMatchBySeqOnly(t *testing.T) {
+	c, _ := fakeController(t)
+	ch := make(chan []byte, 1)
+	c.mu.Lock()
+	c.pending[9] = pendingReq{ch: ch, cmd: proto.CmdPowerInfo, off: 0}
+	c.mu.Unlock()
+	c.handleReply(replyBytes(t, proto.CmdPowerInfo, 2, 2, 9, []byte{70, 0}))
+	select {
+	case b := <-ch:
+		if b[0] != 70 {
+			t.Fatalf("电量数据不对：%v", b[:2])
+		}
+	default:
+		t.Fatal("电量回包应按序号投递")
+	}
+	if c.Shared() {
+		t.Fatal("自己的电量回包不应触发让路")
+	}
+}
+
+// 只有不是自己发的读写配置回包才算别的程序：画面帧之类的陌生回包不触发让路，
+// 免得没实测过的回显格式把点阵卡住。
+func TestOnlyForeignConfigTrafficPauses(t *testing.T) {
+	c, _ := fakeController(t)
+	c.handleReply(replyBytes(t, proto.CmdMatrix, 0, 24, 99, nil))
+	c.handleReply(replyBytes(t, proto.CmdPowerInfo, 0, 0, 98, nil))
+	if c.Shared() {
+		t.Fatal("非配置命令的陌生回包不应触发让路")
+	}
+
+	// 自己写配置的回包（偏移回显和请求不同）不算别人
+	c.mu.Lock()
+	c.rememberSentLocked(proto.Packet{Cmd: proto.CmdWriteConfig, Offset: 48, Seq: 20})
+	c.mu.Unlock()
+	c.handleReply(replyBytes(t, proto.CmdWriteConfig, 0, 16, 20, nil))
+	if c.Shared() {
+		t.Fatal("自己写配置的回包不应触发让路")
+	}
+
+	// 官方 HUB 在写配置：序号不是自己发的
+	c.handleReply(replyBytes(t, proto.CmdWriteConfig, 0, 24, 33, nil))
+	if !c.Shared() {
+		t.Fatal("别的程序写配置时应让路")
 	}
 }

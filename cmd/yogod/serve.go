@@ -336,11 +336,30 @@ func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *
 	known, _ := device.VendorPaths()
 	lastTry := time.Time{}
 	lastReconcile := time.Now()
+	wasShared := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+
+		// 别的程序（官方 HUB）在和键盘通信：完全让路，不探活、不重连、不对账。
+		// 它停下来以后重新应用模式（它可能改了点阵设置），画面接着推。
+		if a.dev.Shared() {
+			if !wasShared {
+				logf("检测到别的程序（如官方 HUB）在使用键盘，yogod 暂停发送")
+				a.api.Broadcast()
+			}
+			wasShared = true
+			continue
+		}
+		if wasShared {
+			wasShared = false
+			logf("别的程序已停下，yogod 恢复发送")
+			a.dev.ResetOutput(ctx)
+			a.eng.Notify()
+			a.api.Broadcast()
 		}
 
 		a.reconcileConfigIfDue(ctx, comp, pm, &lastReconcile)
