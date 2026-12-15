@@ -76,7 +76,7 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 不在表里的工具照样能接 —— 协议是开放的 `POST /api/events`。
 
 **形状绑定**：「Coding 伴侣」页的「形状绑定」里，可以给每个工具挑一张脸，和谁在跑无关
-—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 保持螃蟹。绑定存在 `settings.json` 的
+—— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 保持自己的方块小人。绑定存在 `settings.json` 的
 `companion_faces` 里。
 
 **旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：

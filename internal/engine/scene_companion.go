@@ -28,10 +28,11 @@ var compColor = map[agent.State]color.RGB{
 
 // 形状认工具。'b' = 身体，'p' = 暗一档细节，'e' = 眼睛（白色，空闲时会眨），
 // 'w' = 白色的身体部分（比如鲸的肚皮）。眼睛和 'w' 永远是白的，其余按状态色。
+// 'd' = 暗眼睛：不亮的格子（像实物上的黑眼睛），空闲眨眼时用身体色填一下。
 var compShape = map[string][frame.DotRows]string{
-	// Claude Code：方块螃蟹
+	// Claude Code：照官方形象 —— 方块身体、眼睛高度伸出两只小手、下面两条腿，黑眼睛
 	"claude-code": {
-		".b..b.", ".b..b.", "bebbeb", "bbbbbb", ".b..b.", "b....b",
+		".bbbb.", "bdbbdb", ".bbbb.", ".bbbb.", ".b..b.", ".b..b.",
 	},
 	// Codex：圆角云 + >_
 	"codex": {
@@ -81,6 +82,7 @@ type compCells struct {
 	detail [][2]int // 'p'
 	eyes   [][2]int // 'e'
 	white  [][2]int // 'w'：按身体的节奏动，但颜色永远是白
+	dark   [][2]int // 'd'：暗眼睛，平时不亮，空闲眨眼时填成身体色
 }
 
 func parseCompCells(art [frame.DotRows]string) compCells {
@@ -97,6 +99,8 @@ func parseCompCells(art [frame.DotRows]string) compCells {
 			case 'w':
 				c.body = append(c.body, [2]int{r, col})
 				c.white = append(c.white, [2]int{r, col})
+			case 'd':
+				c.dark = append(c.dark, [2]int{r, col})
 			}
 		}
 	}
@@ -367,6 +371,12 @@ func paint(c compCells, col color.RGBFloat, bodyBr, detailBr, eyeBr float64) fra
 	for _, p := range c.eyes {
 		g[p[0]][p[1]] = color.ScaleFloat(col, eyeBr)
 	}
+	// 暗眼睛：平时就是不亮的「黑眼睛」；眨眼（eyeBr 熄到 0）时用身体色把眼睛填上，像合上眼皮
+	if eyeBr == 0 && bodyBr > 0 {
+		for _, p := range c.dark {
+			g[p[0]][p[1]] = color.ScaleFloat(col, bodyBr)
+		}
+	}
 	return g
 }
 
@@ -410,7 +420,7 @@ func compBusy(name string, c compCells, col color.RGBFloat, t float64) frame.Gri
 	g := paint(c, col, 0, 0, 0)
 	switch name {
 	case "claude-code":
-		// 细波光：低振幅的行间流动，螃蟹是活的但不张扬
+		// 细波光：低振幅的行间流动，小人是活的但不张扬
 		for _, p := range c.body {
 			br := 0.52 + 0.20*sin(t*2.2+float64(p[0])*0.9+float64(p[1])*0.35)
 			g[p[0]][p[1]] = color.ScaleFloat(col, br)

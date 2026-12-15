@@ -101,24 +101,30 @@ func TestCompanionStateColors(t *testing.T) {
 		"ask": agent.StateAsk, "done": agent.StateDone, "error": agent.StateError,
 	} {
 		g := compFrame("claude-code", crab, st, compColor[st].Float(), 0, 0)
-		if c := g[2][0]; !sameHue(c, compColor[st].Float()) {
+		if c := g[4][1]; !sameHue(c, compColor[st].Float()) { // 腿：完成态的光晕此刻还没扫到
 			t.Errorf("%s: 色相不对，得到 %v，期望 %v 的缩放", name, c, compColor[st].Float())
 		}
 	}
 }
 
 // 眼睛不特殊化：任何状态都跟身体一起走状态色（无白色特权格）。
-// 眼睛永远是白的（有亮度起伏），身体按状态色。
-func TestCompanionEyesAreWhite(t *testing.T) {
-	eye := crab.eyes[0]
+// 白眼睛（鲸）永远是白的（有亮度起伏）；Claude 的暗眼睛在任何非空闲状态都不亮。
+func TestCompanionEyeStyles(t *testing.T) {
+	whale := compCellsByName["deepseek"]
+	weye := whale.eyes[0]
+	deye := crab.dark[0]
 	for name, st := range map[string]agent.State{
 		"busy": agent.StateBusy, "wait": agent.StateWait,
 		"ask": agent.StateAsk, "error": agent.StateError,
 	} {
-		g := compFrame("claude-code", crab, st, compColor[st].Float(), 0.06, 0.06)
-		c := g[eye[0]][eye[1]]
+		g := compFrame("deepseek", whale, st, compColor[st].Float(), 0.06, 0.06)
+		c := g[weye[0]][weye[1]]
 		if c[0] <= 0 || c[0] != c[1] || c[1] != c[2] {
-			t.Errorf("%s: 眼睛应是白色（三个通道相等且不为 0），得到 %v", name, c)
+			t.Errorf("%s: 鲸的眼睛应是白色（三个通道相等且不为 0），得到 %v", name, c)
+		}
+		g = compFrame("claude-code", crab, st, compColor[st].Float(), 0.06, 0.06)
+		if c := g[deye[0]][deye[1]]; c != (color.RGBFloat{}) {
+			t.Errorf("%s: Claude 的眼睛应是暗的，得到 %v", name, c)
 		}
 	}
 }
@@ -268,20 +274,20 @@ func crabAt(r, c int) bool {
 	return c < len(row) && (row[c] == 'b' || row[c] == 'e' || row[c] == 'p')
 }
 
-// 空闲：Claude 会眨眼 —— 眨眼窗口内眼睛灭、身体亮。
+// 空闲：Claude 会眨眼 —— 平时眼睛是暗的，眨眼窗口内用身体色填上；身体一直亮。
 func TestCompanionIdleBlink(t *testing.T) {
 	col := compColor[agent.StateIdle].Float()
 	open := compFrame("claude-code", crab, agent.StateIdle, col, 3.0, 0)
 	shut := compFrame("claude-code", crab, agent.StateIdle, col, 0.1, 0) // mod 6.4 = 0.1 < 0.28 → 眨眼
-	eye := crab.eyes[0]                                                  // 'e' 格
-	if open[eye[0]][eye[1]] == (color.RGBFloat{}) {
-		t.Fatal("不眨眼时眼睛应亮着")
+	eye := crab.dark[0]
+	if open[eye[0]][eye[1]] != (color.RGBFloat{}) {
+		t.Fatal("不眨眼时眼睛应是暗的")
 	}
-	if shut[eye[0]][eye[1]] != (color.RGBFloat{}) {
-		t.Error("眨眼窗口内眼睛应熄灭")
+	if shut[eye[0]][eye[1]] == (color.RGBFloat{}) {
+		t.Error("眨眼窗口内眼睛应被身体色填上")
 	}
-	if shut[2][2] == (color.RGBFloat{}) {
-		t.Error("眨眼只灭眼睛，身体不能跟着灭")
+	if shut[2][2] == (color.RGBFloat{}) || open[2][2] == (color.RGBFloat{}) {
+		t.Error("身体应一直亮着")
 	}
 }
 
