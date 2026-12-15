@@ -58,6 +58,9 @@ func runServe(addr string, noTray, noConsole bool) error {
 	defer stop()
 
 	a := &app{dir: store.DefaultDir()}
+	if os.Getenv("YOGO_DEBUG") == "1" {
+		device.Debugf = func(format string, args ...any) { logf("[debug] "+format, args...) }
+	}
 
 	// 单实例：两个实例会抢同一把键盘，也会各开一个托盘图标
 	mu, err := sys.AcquireSingleInstance("yogod")

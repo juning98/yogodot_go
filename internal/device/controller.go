@@ -52,6 +52,15 @@ var ErrNotConnected = errors.New("device: 未连接")
 // 只有不是自己发的读写配置回包才算「别的程序」，画面和电量的回包不参与判断。
 var ErrShared = errors.New("device: 另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送")
 
+// Debugf 非空时记录每次配置写入和模式应用（yogod 在 YOGO_DEBUG=1 时接上日志）。
+var Debugf func(format string, args ...any)
+
+func debugf(format string, args ...any) {
+	if Debugf != nil {
+		Debugf(format, args...)
+	}
+}
+
 // SharedBackoff 是看到别的程序的回包后，yogod 暂停发送多久。
 const SharedBackoff = 10 * time.Second
 
@@ -165,6 +174,7 @@ type Controller struct {
 	generation  atomic.Uint64
 	appliedMode *Mode // 仅设备工作循环读写
 	restoreBL   proto.Patch
+	onOwnBL     func(proto.Patch)
 }
 
 // packetGap 是同一帧内包与包之间的空隙。
@@ -696,10 +706,12 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 }
 
 // WriteConfig 写完整的 64 字节配置。
+// （调试日志见 writeConfig）
 func (c *Controller) writeConfig(ctx context.Context, cfg proto.Config) error {
+	debugf("写完整配置：背光 %v", cfg[2:10])
 	c.handshake(ctx)
 	// 进/出同步会话前先收尾，官方也是这么做的
-	_, _ = c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), false)
+	_ = c.endKeySync(ctx)
 	for _, ck := range proto.ConfigChunks {
 		payload := cfg[ck.Offset : int(ck.Offset)+int(ck.Length)]
 		if _, err := c.transact(ctx,
@@ -731,18 +743,19 @@ func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.
 		// 上面是每次实读，配置不一致时这里一定不相等。
 		return cfg, nil
 	}
-	// 背光与点阵位于不同配置分段。只写变化段，点阵操作不结束背光同步。
-	// 最后一段仍须发送：固件用配置区末尾的写入提交整次修改。
+	debugf("写配置：补丁 %v，背光 %v → %v", patch, cfg[2:10], out[2:10])
+	// 背光段没变时不结束背光同步（点阵操作不该打断背光推流）。
 	if !bytes.Equal(cfg[:24], out[:24]) {
-		if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), false); err != nil {
+		if err := c.endKeySync(ctx); err != nil {
 			return proto.Config{}, err
 		}
 	}
+	// 三段全写，没变的段也用刚读到的值写一遍，最后一段提交（真机实测）：
+	// 固件有一块暂存区，写末段时把整块 64 字节一起生效，而不是只生效这次写的段。
+	// 只写变化段的话，暂存区里别人（或更早）写过却没提交的旧段会被一起提交 ——
+	// 比如官方 HUB 设好的背光被旧值盖掉。
 	for _, ck := range proto.ConfigChunks {
 		end := int(ck.Offset) + int(ck.Length)
-		if end != proto.ConfigLen && bytes.Equal(cfg[ck.Offset:end], out[ck.Offset:end]) {
-			continue
-		}
 		if _, err := c.transact(ctx, proto.NewLen(proto.CmdWriteConfig, ck.Offset, ck.Length, out[ck.Offset:end]), false); err != nil {
 			return proto.Config{}, err
 		}
@@ -752,6 +765,26 @@ func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.
 	c.haveCfg = true
 	c.mu.Unlock()
 	return out, nil
+}
+
+// endKeySyncSettle 是结束逐键推流后等固件切回灯效的时间。
+const endKeySyncSettle = 150 * time.Millisecond
+
+// endKeySync 结束逐键推流，并等固件处理完再返回。
+//
+// 固件收到 cmd 47 后会切回它记住的推流前灯效，这一步是异步的：不等它的话，
+// 紧接着写下去的背光配置会被它随后的切换盖掉（真机实测写了 3 读回来是 4）。
+func (c *Controller) endKeySync(ctx context.Context) error {
+	debugf("结束逐键推流（cmd 47）")
+	if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), true); err != nil {
+		return err
+	}
+	select {
+	case <-time.After(endKeySyncSettle):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // Config 返回最近一次读到的配置（没读过就是零值）。

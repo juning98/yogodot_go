@@ -52,6 +52,21 @@ var FirmwareEffects = []FirmwareEffect{
 // 它不是固件效果号，所以取负值；-1 仍表示主题逐键配色。
 const EffectKeyboardOwn = -2
 
+// BacklightFields 是配置区里属于背光的字节（模式、亮度、速度、彩色、方向、颜色）。
+var BacklightFields = []int{
+	proto.OffBLMode, proto.OffBLBright, proto.OffBLSpeed, proto.OffBLColorful,
+	proto.OffBLColorful + 1, proto.OffBLR, proto.OffBLG, proto.OffBLB,
+}
+
+// BacklightOf 取出一份配置里的背光字段。
+func BacklightOf(cfg proto.Config) proto.Patch {
+	p := proto.Patch{}
+	for _, off := range BacklightFields {
+		p[off] = cfg[off]
+	}
+	return p
+}
+
 // EffectByID 查一个灯效。
 func EffectByID(id int) (FirmwareEffect, bool) {
 	for _, e := range FirmwareEffects {

@@ -48,7 +48,7 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 		reply = append([]byte{}, f.cfg[p.Offset:int(p.Offset)+int(p.Length)]...)
 	case proto.CmdPowerInfo:
 		reply = []byte{80, 0}
-	case proto.CmdEndSyncDot:
+	case proto.CmdEndSyncDot, proto.CmdEndSyncLED:
 		reply = []byte{0}
 	}
 	if reply != nil {
@@ -161,20 +161,57 @@ func TestOutputSwitchesOnlyWriteOneBlackFrame(t *testing.T) {
 
 func TestConfigurationChangesCommitFinalSegment(t *testing.T) {
 	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode] = 4
 	if _, err := c.PatchConfig(context.Background(), proto.Patch{proto.OffDotBright: 90}); err != nil {
 		t.Fatal(err)
 	}
 	committed := false
 	for _, p := range f.packets {
-		if p.Cmd == proto.CmdEndSyncLED || p.Cmd == proto.CmdWriteConfig && p.Offset == 0 {
-			t.Fatalf("matrix configuration touches keys: %+v", p)
+		if p.Cmd == proto.CmdEndSyncLED {
+			t.Fatalf("点阵配置不该结束背光同步：%+v", p)
+		}
+		if p.Cmd == proto.CmdWriteConfig && p.Offset == 0 && p.Data[proto.OffBLMode] != 4 {
+			t.Fatalf("背光段必须原样写回：%+v", p)
 		}
 		if p.Cmd == proto.CmdWriteConfig && int(p.Offset)+int(p.Length) == proto.ConfigLen {
 			committed = true
 		}
 	}
-	if !committed || f.cfg[proto.OffDotBright] != 90 {
+	if !committed || f.cfg[proto.OffDotBright] != 90 || f.cfg[proto.OffBLMode] != 4 {
 		t.Fatal("configuration was not committed")
+	}
+}
+
+// 真机行为：固件暂存区里有没提交的旧段时，写末段会把整块一起生效。
+// yogod 改点阵必须三段全写，不能让旧的背光段被顺带提交（官方 HUB 设的灯被盖掉）。
+func TestPatchOverwritesStaleStagedSegments(t *testing.T) {
+	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode] = 2 // 用户在 HUB 里设的
+	stale := f.cfg
+	stale[proto.OffBLMode] = 4 // 暂存区里更早写入、没提交的旧值
+	f.staging = &stale
+	if _, err := c.PatchConfig(context.Background(), proto.Patch{proto.OffDotMode: proto.DotModeCustom}); err != nil {
+		t.Fatal(err)
+	}
+	if f.cfg[proto.OffBLMode] != 2 {
+		t.Fatalf("暂存区的旧背光被提交了：blMode=%d", f.cfg[proto.OffBLMode])
+	}
+	if f.cfg[proto.OffDotMode] != proto.DotModeCustom {
+		t.Fatal("点阵模式没有生效")
+	}
+}
+
+// 进入「背光归键盘」时背光是用户自己的：记下来作为以后还原的目标。
+func TestKeyboardOwnRemembersUsersBacklight(t *testing.T) {
+	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode], f.cfg[proto.OffBLBright] = 2, 66
+	c.SetBacklightRestore(proto.Patch{proto.OffBLMode: 4})
+	if err := c.ApplyMode(context.Background(), Mode{Matrix: true, KeysOwn: true, Effect: -1}); err != nil {
+		t.Fatal(err)
+	}
+	r := c.backlightRestore()
+	if r[proto.OffBLMode] != 2 || r[proto.OffBLBright] != 66 {
+		t.Fatalf("还原目标应更新成用户当前的背光，实际 %v", r)
 	}
 }
 
@@ -292,8 +329,9 @@ func TestKeyboardOwnNeverTouchesBacklight(t *testing.T) {
 			endLED++
 		}
 	}
-	if endLED != 1 {
-		t.Fatalf("进入时应只退出一次逐键推流，实际 %d 次", endLED)
+	// 背光是用户自己的灯效（不在推流）：cmd 47 一次都不能发 —— 它会让固件切回推流前的旧灯效
+	if endLED != 0 {
+		t.Fatalf("背光不在推流时不该结束逐键推流，实际发了 %d 次", endLED)
 	}
 	if _, ok := mode.Patch()[proto.OffBLMode]; ok {
 		t.Fatal("配置补丁里不该有背光字段")
@@ -432,5 +470,40 @@ func TestOnlyForeignConfigTrafficPauses(t *testing.T) {
 	c.handleReply(replyBytes(t, proto.CmdWriteConfig, 0, 24, 33, nil))
 	if !c.Shared() {
 		t.Fatal("别的程序写配置时应让路")
+	}
+}
+
+// 背光停在逐键推流（yogod 留下的）且没有还原目标：结束推流一次，交还给固件。
+func TestKeyboardOwnEndsStreamOnceWhenStreaming(t *testing.T) {
+	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	for i := 0; i < 2; i++ {
+		if err := c.ApplyMode(context.Background(), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	endLED := 0
+	for _, p := range f.packets {
+		if p.Cmd == proto.CmdEndSyncLED {
+			endLED++
+		}
+	}
+	if endLED != 1 {
+		t.Fatalf("推流模式下进入应结束推流一次，实际 %d 次", endLED)
+	}
+}
+
+// 看到用户自己的灯效就交给回调（yogod 存盘，重启后还原它）。
+func TestKeyboardOwnReportsUsersBacklight(t *testing.T) {
+	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode], f.cfg[proto.OffBLR] = 2, 255
+	var got proto.Patch
+	c.OnOwnBacklight(func(p proto.Patch) { got = p })
+	if err := c.ApplyMode(context.Background(), Mode{Matrix: true, KeysOwn: true, Effect: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if got[proto.OffBLMode] != 2 || got[proto.OffBLR] != 255 {
+		t.Fatalf("回调拿到的背光不对：%v", got)
 	}
 }
