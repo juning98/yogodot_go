@@ -84,11 +84,12 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 | 旋钮 | 组合键（HUB 用宏发） | 单键（键位表里有时） |
 |---|---|---|
 | 左转 | Ctrl+Option+⌘+F10 | F18 |
-| 右转 | Ctrl+Option+⌘+F11 | F19 |
-| 按下 | Ctrl+Option+⌘+F12 | F20 |
+| 右转 | Ctrl+Option+⌘+F9 | F19 |
+| 按下 | Ctrl+Option+⌘+F8 | F20 |
 
-HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt、Left Win、F10（F11 / F12），
+HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt、Left Win、F10（F9 / F8），
 再按相反顺序逐个抬起，然后绑到旋钮上。宏里每个按下的键都要有对应的抬起，否则修饰键会卡住。
+不用 F11 / F12：macOS 默认把 F11 当「显示桌面」，HUB 录宏时收不到这个键。
 
 - 转动：在**等你处理**的会话（等你授权 / 等你补充 / 出错）之间切换，点阵屏显示选中的那个；
   第一次转先选最该处理的，不在伴侣场景时自动切过去

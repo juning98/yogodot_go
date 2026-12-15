@@ -40,15 +40,16 @@ const (
 // knobHotkeys 是两套旋钮键，任选一套在官方 HUB 里映射给旋钮的 左转 / 右转 / 按下：
 //
 //   - F18 / F19 / F20：键位表里有这几个键的键盘直接映射；
-//   - Ctrl+Option+⌘ + F10 / F11 / F12：HUB 键位表只有 F1–F12 时，用三个宏发这组组合键。
-//     这组组合 macOS 和常见应用都不用，也不会和键盘上的 F10–F12 冲突。
+//   - Ctrl+Option+⌘ + F10 / F9 / F8：HUB 键位表只有 F1–F12 时，用三个宏发这组组合键。
+//     这组组合 macOS 和常见应用都不用，也不会和键盘上的单个 F 键冲突。
+//     不用 F11 / F12：macOS 默认把 F11 当「显示桌面」，HUB 录宏时根本收不到这个键。
 var knobHotkeys = []knobHotkey{
 	{0x4F, 0, KnobPrev, "F18"},
 	{0x50, 0, KnobNext, "F19"},
 	{0x5A, 0, KnobPress, "F20"},
 	{0x6D, hyperMods, KnobPrev, "Ctrl+Option+⌘+F10"},
-	{0x67, hyperMods, KnobNext, "Ctrl+Option+⌘+F11"},
-	{0x6F, hyperMods, KnobPress, "Ctrl+Option+⌘+F12"},
+	{0x65, hyperMods, KnobNext, "Ctrl+Option+⌘+F9"},
+	{0x64, hyperMods, KnobPress, "Ctrl+Option+⌘+F8"},
 }
 
 var (
