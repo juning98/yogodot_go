@@ -22,16 +22,41 @@ const (
 	KnobPress                    // 按下
 )
 
-// macOS 虚拟键码：kVK_F18 / kVK_F19 / kVK_F20。
-// 在官方 HUB 里把旋钮的左转 / 右转 / 按下映射成这三个键。
-var knobKeycodes = []C.int{0x4F, 0x50, 0x5A}
+// knobHotkey 是一个旋钮热键：虚拟键码 + Carbon 修饰键位 → 动作。
+type knobHotkey struct {
+	code, mods C.int
+	key        KnobKey
+	label      string
+}
+
+// Carbon 修饰键位（Events.h）：cmdKey / optionKey / controlKey。
+const (
+	carbonCmd     = 0x0100
+	carbonOption  = 0x0800
+	carbonControl = 0x1000
+	hyperMods     = carbonControl | carbonOption | carbonCmd
+)
+
+// knobHotkeys 是两套旋钮键，任选一套在官方 HUB 里映射给旋钮的 左转 / 右转 / 按下：
+//
+//   - F18 / F19 / F20：键位表里有这几个键的键盘直接映射；
+//   - Ctrl+Option+⌘ + F10 / F11 / F12：HUB 键位表只有 F1–F12 时，用三个宏发这组组合键。
+//     这组组合 macOS 和常见应用都不用，也不会和键盘上的 F10–F12 冲突。
+var knobHotkeys = []knobHotkey{
+	{0x4F, 0, KnobPrev, "F18"},
+	{0x50, 0, KnobNext, "F19"},
+	{0x5A, 0, KnobPress, "F20"},
+	{0x6D, hyperMods, KnobPrev, "Ctrl+Option+⌘+F10"},
+	{0x67, hyperMods, KnobNext, "Ctrl+Option+⌘+F11"},
+	{0x6F, hyperMods, KnobPress, "Ctrl+Option+⌘+F12"},
+}
 
 var (
 	knobHandler atomic.Pointer[func(KnobKey)]
 	knobErr     atomic.Pointer[func(error)]
 )
 
-// StartKnobKeys 把 F18 / F19 / F20 注册成全局热键，按下时回调 on。
+// StartKnobKeys 把旋钮键（见 knobHotkeys）注册成全局热键，按下时回调 on。
 //
 // 用 Carbon 的 RegisterEventHotKey：只接这三个键、不监听其它输入，
 // 不需要「输入监控」或「辅助功能」授权；被注册的键不会再传给前台程序。
@@ -42,7 +67,12 @@ func StartKnobKeys(on func(KnobKey), onErr func(error)) error {
 	if onErr != nil {
 		knobErr.Store(&onErr)
 	}
-	C.yogod_hotkeys_register(&knobKeycodes[0], C.int(len(knobKeycodes)))
+	n := len(knobHotkeys)
+	codes, mods, ids := make([]C.int, n), make([]C.int, n), make([]C.int, n)
+	for i, h := range knobHotkeys {
+		codes[i], mods[i], ids[i] = h.code, h.mods, C.int(h.key)
+	}
+	C.yogod_hotkeys_register(&codes[0], &mods[0], &ids[0], C.int(n))
 	return nil
 }
 
@@ -50,7 +80,11 @@ func StartKnobKeys(on func(KnobKey), onErr func(error)) error {
 func yogodHotKey(id C.int, status C.int) {
 	if id < 0 {
 		if f := knobErr.Load(); f != nil {
-			(*f)(fmt.Errorf("sys: 注册 F%d 热键失败（OSStatus %d）", 17-int(id), int(status)))
+			label := "?"
+			if i := int(-id) - 1; i >= 0 && i < len(knobHotkeys) {
+				label = knobHotkeys[i].label
+			}
+			(*f)(fmt.Errorf("sys: 注册旋钮热键 %s 失败（OSStatus %d）", label, int(status)))
 		}
 		return
 	}

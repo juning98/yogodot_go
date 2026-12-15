@@ -79,7 +79,16 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 —— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 保持螃蟹。绑定存在 `settings.json` 的
 `companion_faces` 里。
 
-**旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成 F18 / F19 / F20。
+**旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：
+
+| 旋钮 | 组合键（HUB 用宏发） | 单键（键位表里有时） |
+|---|---|---|
+| 左转 | Ctrl+Option+⌘+F10 | F18 |
+| 右转 | Ctrl+Option+⌘+F11 | F19 |
+| 按下 | Ctrl+Option+⌘+F12 | F20 |
+
+HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt、Left Win、F10（F11 / F12），
+再按相反顺序逐个抬起，然后绑到旋钮上。宏里每个按下的键都要有对应的抬起，否则修饰键会卡住。
 
 - 转动：在**等你处理**的会话（等你授权 / 等你补充 / 出错）之间切换，点阵屏显示选中的那个；
   第一次转先选最该处理的，不在伴侣场景时自动切过去
