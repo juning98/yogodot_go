@@ -146,7 +146,8 @@ type CompanionScene struct {
 }
 
 type compFocus struct {
-	key   string
+	key   string // 会话 key；空表示按 agent 显示
+	agent string // 还没有会话的 Agent：显示它的脸，空闲态
 	until time.Time
 }
 
@@ -168,11 +169,22 @@ func (c *CompanionScene) SetFocus(key string, d time.Duration) {
 	c.focus.Store(compFocus{key: key, until: time.Now().Add(d)})
 }
 
-// focused 返回仍在期限内、且还存在的那个被选中会话。
+// SetFocusAgent 让点阵在 d 之内显示某个还没有会话的 Agent 的脸（空闲态）。
+func (c *CompanionScene) SetFocusAgent(agentID string, d time.Duration) {
+	c.focus.Store(compFocus{agent: agentID, until: time.Now().Add(d)})
+}
+
+// focused 返回仍在期限内的选中项：存在的会话，或一个只有 Agent 的空闲占位。
 func (c *CompanionScene) focused() *agent.Session {
 	f, _ := c.focus.Load().(compFocus)
-	if f.key == "" || time.Now().After(f.until) {
+	if time.Now().After(f.until) {
 		return nil
+	}
+	if f.key == "" {
+		if f.agent == "" {
+			return nil
+		}
+		return &agent.Session{Agent: f.agent, State: agent.StateIdle}
 	}
 	for _, s := range c.Store.Snapshot().Sessions {
 		if s.Key == f.key {

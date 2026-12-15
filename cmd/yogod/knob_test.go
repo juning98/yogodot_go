@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -9,21 +10,70 @@ import (
 )
 
 func TestKnobStepCyclesFromMostUrgent(t *testing.T) {
-	list := []agent.Session{{Key: "a"}, {Key: "b"}, {Key: "c"}}
-	if i := knobStep(list, "", sys.KnobPrev); i != 0 {
+	ids := []string{"a", "b", "c"}
+	if i := knobStep(ids, "", sys.KnobPrev); i != 0 {
 		t.Fatalf("第一次转应选最该处理的那个，实际 %d", i)
 	}
-	if i := knobStep(list, "gone", sys.KnobNext); i != 0 {
-		t.Fatalf("选中的已不在等时应回到第一个，实际 %d", i)
+	if i := knobStep(ids, "gone", sys.KnobNext); i != 0 {
+		t.Fatalf("选中的已不在列表里时应回到第一个，实际 %d", i)
 	}
-	if i := knobStep(list, "c", sys.KnobNext); i != 0 {
+	if i := knobStep(ids, "c", sys.KnobNext); i != 0 {
 		t.Fatalf("顺时针到底应回到开头，实际 %d", i)
 	}
-	if i := knobStep(list, "a", sys.KnobPrev); i != 2 {
+	if i := knobStep(ids, "a", sys.KnobPrev); i != 2 {
 		t.Fatalf("逆时针从开头应到末尾，实际 %d", i)
 	}
-	if i := knobStep(list, "b", sys.KnobNext); i != 2 {
+	if i := knobStep(ids, "b", sys.KnobNext); i != 2 {
 		t.Fatalf("顺时针应往后一格，实际 %d", i)
+	}
+}
+
+func targetIDs(ts []knobTarget) []string {
+	out := make([]string, len(ts))
+	for i, t := range ts {
+		out[i] = t.id
+	}
+	return out
+}
+
+// 没有任何会话时也能在 Claude Code 和 Codex 之间切换。
+func TestKnobTargetsAlwaysListBothAgents(t *testing.T) {
+	got := targetIDs(knobTargets(agent.Snapshot{}))
+	if len(got) != 2 || got[0] != "a:claude-code" || got[1] != "a:codex" {
+		t.Fatalf("没有会话时应列出两个 Agent，实际 %v", got)
+	}
+}
+
+// 在等你的会话排最前；每个 Agent 再列一项（取它最近的会话），已有会话在等的 Agent 不重复。
+func TestKnobTargetsWaitingFirstThenAgents(t *testing.T) {
+	snap := agent.Snapshot{Sessions: []agent.Session{
+		{Key: "k-claude-wait", Agent: "claude-code", State: agent.StateWait, At: 10},
+		{Key: "k-codex-old", Agent: "codex", State: agent.StateIdle, At: 5},
+		{Key: "k-codex-new", Agent: "codex", State: agent.StateBusy, At: 9},
+		{Key: "k-claude-busy", Agent: "claude-code", State: agent.StateBusy, At: 8},
+		{Key: "k-oc", Agent: "opencode", State: agent.StateIdle, At: 1},
+	}}
+	got := targetIDs(knobTargets(snap))
+	want := []string{"s:k-claude-wait", "s:k-codex-new", "s:k-oc"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("旋钮列表 = %v，想要 %v", got, want)
+	}
+}
+
+func TestOpenArgs(t *testing.T) {
+	cases := []struct {
+		t    knobTarget
+		want string
+	}{
+		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last"},
+		{knobTarget{agent: "codex"}, "-b com.openai.codex"},
+		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1"},
+		{knobTarget{agent: "cursor"}, ""},
+	}
+	for _, c := range cases {
+		if got := strings.Join(openArgs(c.t), " "); got != c.want {
+			t.Errorf("openArgs(%s) = %q，想要 %q", c.t.agent, got, c.want)
+		}
 	}
 }
 

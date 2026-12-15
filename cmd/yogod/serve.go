@@ -202,7 +202,7 @@ func runServe(addr string, noTray, noConsole bool) error {
 			key := map[string]sys.KnobKey{"prev": sys.KnobPrev, "next": sys.KnobNext, "press": sys.KnobPress}[action]
 			return a.knob.handle(key), nil
 		},
-		KnobSel: func() string { return a.knob.selected() },
+		KnobSel: func() string { return a.knob.selectedSession() },
 		SetIdleAgent: func(id string) {
 			comp.SetIdleAgent(id)
 		},

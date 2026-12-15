@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,32 +14,85 @@ import (
 	"github.com/wednesque/yogod/internal/sys"
 )
 
-// knobFocus 是旋钮选中某个会话后，点阵屏显示它多久（之后回到优先级最高的那个）。
+// knobFocus 是旋钮选中某一项后，点阵屏显示它多久（之后回到优先级最高的那个）。
 const knobFocus = 12 * time.Second
 
-// knob 把键盘旋钮变成「在等你处理的 Agent 之间切换 + 跳过去」：
+// knobAgents 是旋钮总会列出的 Agent（这台机器上的两个）；会话里出现过的其它工具排在后面。
+var knobAgents = []string{"claude-code", "codex"}
+
+// knob 把键盘旋钮变成「在 Agent 之间切换 + 跳过去」：
 //
-//	转动：在等你授权 / 等你补充 / 出错的会话之间循环，点阵屏显示选中的那个；
-//	按下：用深链接打开选中会话所在的应用（没选就取最该处理的那个）。
+//	转动：先在等你授权 / 等你补充 / 出错的会话之间切换，再到每个 Agent（Claude Code、
+//	      Codex……）—— 没有会话在等时也能在两个 Agent 之间切；点阵屏显示选中的那个；
+//	按下：打开选中项 —— 会话就用深链接跳到那个会话，只有 Agent 就打开它最近的会话或应用。
 //
-// 旋钮本身由用户在官方 HUB 里映射成 F18 / F19 / F20，见 sys.StartKnobKeys。
+// 旋钮本身由用户在官方 HUB 里映射成热键，见 sys.StartKnobKeys。
 type knob struct {
 	a    *app
-	open func(string) error // 打开深链接；测试替换
+	open func(args ...string) error // 执行 open(1)；测试替换
 
 	// mu 让旋钮动作一次一个；sel 单独原子读写 —— 广播状态时会回头读选中项，
 	// 那条路不能再去抢 mu（handle 持着 mu 时会广播）。
 	mu  sync.Mutex
-	sel atomic.Value // string：选中会话的 key
+	sel atomic.Value // string：选中项的 id（见 knobTarget）
 }
 
 func newKnob(a *app) *knob {
-	return &knob{a: a, open: func(u string) error { return exec.Command("open", u).Run() }}
+	return &knob{a: a, open: func(args ...string) error { return exec.Command("open", args...).Run() }}
 }
 
-// waitingStates 是「需要你」的三种状态。
+// waiting 报告会话是不是「需要你」：等你授权、等你补充、出错。
 func waiting(s agent.Session) bool {
 	return s.State == agent.StateWait || s.State == agent.StateAsk || s.State == agent.StateError
+}
+
+// knobTarget 是旋钮能选中的一项：一个会话，或一个还没有会话的 Agent。
+type knobTarget struct {
+	id      string // "s:<会话 key>" 或 "a:<agent>"
+	agent   string
+	session *agent.Session // nil = 这个 Agent 还没有会话
+}
+
+// knobTargets 列出旋钮能选的项：先是在等你的会话（按优先级），再是每个 Agent 一项 ——
+// 有会话就取它最近的那个，没有也照样列出（固定的 Claude Code、Codex）。
+// 已经有会话在等的 Agent 不再重复列一项。
+func knobTargets(snap agent.Snapshot) []knobTarget {
+	var out []knobTarget
+	listed := map[string]bool{}
+	for _, s := range snap.Sessions { // 已按优先级 + 最近排好
+		if waiting(s) {
+			s := s
+			out = append(out, knobTarget{id: "s:" + s.Key, agent: s.Agent, session: &s})
+			listed[s.Agent] = true
+		}
+	}
+	agents := append([]string{}, knobAgents...)
+	for _, s := range snap.Sessions {
+		if !slices.Contains(agents, s.Agent) {
+			agents = append(agents, s.Agent)
+		}
+	}
+	for _, ag := range agents {
+		if listed[ag] {
+			continue
+		}
+		var latest *agent.Session
+		for _, s := range snap.Sessions {
+			if s.Agent != ag {
+				continue
+			}
+			if latest == nil || s.At > latest.At || (s.At == latest.At && s.EventAt > latest.EventAt) {
+				s := s
+				latest = &s
+			}
+		}
+		if latest != nil {
+			out = append(out, knobTarget{id: "s:" + latest.Key, agent: ag, session: latest})
+		} else {
+			out = append(out, knobTarget{id: "a:" + ag, agent: ag})
+		}
+	}
+	return out
 }
 
 // handle 执行一次旋钮动作，返回给页面看的一句话。
@@ -47,43 +101,44 @@ func waiting(s agent.Session) bool {
 // 这把锁里，热键回调自己加锁。所以这里切场景用不加锁的 switchScene。
 func (k *knob) handle(key sys.KnobKey) string {
 	snap := k.a.ag.Snapshot()
-	var list []agent.Session
-	for _, s := range snap.Sessions { // 已按优先级 + 最近排好
-		if waiting(s) {
-			list = append(list, s)
-		}
-	}
+	targets := knobTargets(snap)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 
 	if key == sys.KnobPress {
-		target := k.pickLocked(list, snap)
+		t := k.pickLocked(targets, snap)
 		k.sel.Store("")
 		k.a.comp.SetFocus("", 0)
 		k.a.api.Broadcast()
-		if target == nil {
-			return "没有会话可以跳转"
+		if t == nil {
+			return "没有可以跳转的 Agent"
 		}
-		u := jumpURL(*target)
-		if u == "" {
-			return fmt.Sprintf("不知道怎么打开 %s 的会话", target.Agent)
+		args := openArgs(*t)
+		if args == nil {
+			return fmt.Sprintf("不知道怎么打开 %s", t.agent)
 		}
-		if err := k.open(u); err != nil {
-			logf("旋钮跳转失败 %s：%v", u, err)
+		if err := k.open(args...); err != nil {
+			logf("旋钮跳转失败 %v：%v", args, err)
 			return "跳转失败：" + err.Error()
 		}
-		return "已跳到 " + sessionLabel(*target)
+		return "已跳到 " + targetLabel(*t)
 	}
 
-	if len(list) == 0 {
-		k.sel.Store("")
-		k.a.comp.SetFocus("", 0)
-		k.a.api.Broadcast()
-		return "没有在等你的会话"
+	if len(targets) == 0 {
+		return "没有可以切换的 Agent"
 	}
-	idx := knobStep(list, k.selected(), key)
-	k.sel.Store(list[idx].Key)
-	k.a.comp.SetFocus(list[idx].Key, knobFocus)
+	ids := make([]string, len(targets))
+	for i, t := range targets {
+		ids[i] = t.id
+	}
+	idx := knobStep(ids, k.selected(), key)
+	t := targets[idx]
+	k.sel.Store(t.id)
+	if t.session != nil {
+		k.a.comp.SetFocus(t.session.Key, knobFocus)
+	} else {
+		k.a.comp.SetFocusAgent(t.agent, knobFocus)
+	}
 	// 点阵要能看到选择：不在伴侣场景时切过去
 	if k.a.st.Snapshot().Mode != "companion" {
 		if err := k.a.switchScene("companion", k.a.comp); err != nil {
@@ -91,48 +146,77 @@ func (k *knob) handle(key sys.KnobKey) string {
 		}
 	}
 	k.a.api.Broadcast()
-	return fmt.Sprintf("%d/%d %s", idx+1, len(list), sessionLabel(list[idx]))
+	return fmt.Sprintf("%d/%d %s", idx+1, len(targets), targetLabel(t))
 }
 
-// knobStep 算转一格之后选中第几个：没选中（或选中的已经不在等）时先选第一个，
-// 也就是最该处理的那个；之后顺时针往后、逆时针往前，首尾相接。list 不能为空。
-func knobStep(list []agent.Session, sel string, key sys.KnobKey) int {
-	idx := -1
-	for i, s := range list {
-		if s.Key == sel {
-			idx = i
-		}
-	}
+// knobStep 算转一格之后选中第几项：没选中（或选中的已经不在列表里）时先选第一项，
+// 也就是最该处理的那个；之后顺时针往后、逆时针往前，首尾相接。ids 不能为空。
+func knobStep(ids []string, sel string, key sys.KnobKey) int {
+	idx := slices.Index(ids, sel)
 	switch {
 	case idx < 0:
 		return 0
 	case key == sys.KnobNext:
-		return (idx + 1) % len(list)
+		return (idx + 1) % len(ids)
 	default:
-		return (idx - 1 + len(list)) % len(list)
+		return (idx - 1 + len(ids)) % len(ids)
 	}
 }
 
-// pickLocked 选按下时要跳的会话：仍存在的选中项 > 第一个在等的 > 最近的会话。
-func (k *knob) pickLocked(list []agent.Session, snap agent.Snapshot) *agent.Session {
+// pickLocked 选按下时要跳的项：仍在列表里的选中项 > 第一个在等的会话 > 最近的会话。
+func (k *knob) pickLocked(targets []knobTarget, snap agent.Snapshot) *knobTarget {
 	if sel := k.selected(); sel != "" {
-		for _, s := range snap.Sessions {
-			if s.Key == sel {
-				s := s
-				return &s
+		for _, t := range targets {
+			if t.id == sel {
+				t := t
+				return &t
 			}
 		}
 	}
-	if len(list) > 0 {
-		return &list[0]
+	if len(targets) > 0 && targets[0].session != nil && waiting(*targets[0].session) {
+		return &targets[0]
 	}
-	return snap.Top
+	if snap.Top != nil {
+		top := *snap.Top
+		return &knobTarget{id: "s:" + top.Key, agent: top.Agent, session: &top}
+	}
+	return nil
 }
 
-// selected 返回当前选中会话的 key（页面高亮用）。
+// selected 返回当前选中项的 id。
 func (k *knob) selected() string {
 	s, _ := k.sel.Load().(string)
 	return s
+}
+
+// selectedSession 返回选中的会话 key（页面高亮会话行用）；选中的是 Agent 时为空。
+func (k *knob) selectedSession() string {
+	return strings.TrimPrefix(k.selected(), "s:")
+}
+
+func targetLabel(t knobTarget) string {
+	if t.session != nil {
+		return sessionLabel(*t.session)
+	}
+	return t.agent
+}
+
+// openArgs 返回打开这一项要交给 open(1) 的参数；不认识的工具返回 nil。
+// 有会话就跳到那个会话；只有 Agent 就打开它最近的会话（Claude）或应用本身（Codex）。
+func openArgs(t knobTarget) []string {
+	if t.session != nil {
+		if u := jumpURL(*t.session); u != "" {
+			return []string{u}
+		}
+		return nil
+	}
+	switch t.agent {
+	case "claude-code", "claude":
+		return []string{"claude://code/continue?session=last"}
+	case "codex":
+		return []string{"-b", "com.openai.codex"}
+	}
+	return nil
 }
 
 func sessionLabel(s agent.Session) string {

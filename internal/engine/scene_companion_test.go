@@ -408,3 +408,17 @@ func TestCompanionKnobFocus(t *testing.T) {
 		t.Fatalf("取消选中后应回到默认，实际 %s", name)
 	}
 }
+
+// 旋钮选中一个还没有会话的 Agent：点阵显示它（按绑定）的脸，空闲态。
+func TestCompanionKnobFocusAgentWithoutSession(t *testing.T) {
+	c := &CompanionScene{Store: agent.NewStore()}
+	c.SetFaces(map[string]string{"codex": "deepseek"})
+	c.SetFocusAgent("codex", time.Minute)
+	if name, st := c.resolve(); name != "deepseek" || st != agent.StateIdle {
+		t.Fatalf("应显示 Codex 绑定的鲸、空闲态，实际 %s/%s", name, st)
+	}
+	c.SetFocusAgent("claude-code", time.Minute)
+	if name, _ := c.resolve(); name != "claude-code" {
+		t.Fatalf("应显示 Claude Code 的脸，实际 %s", name)
+	}
+}
