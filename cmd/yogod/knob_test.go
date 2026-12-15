@@ -64,18 +64,62 @@ func TestJumpPlan(t *testing.T) {
 	cases := []struct {
 		t            knobTarget
 		link, bundle string
+		exes         []string
 	}{
-		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last", "com.anthropic.claudefordesktop"},
-		{knobTarget{agent: "codex"}, "", "com.openai.codex"},
-		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1", "com.openai.codex"},
-		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1", "com.anthropic.claudefordesktop"},
-		{knobTarget{agent: "cursor"}, "", ""},
+		{knobTarget{agent: "claude-code"}, "claude://code/continue?session=last", "com.anthropic.claudefordesktop", []string{"claude.exe"}},
+		{knobTarget{agent: "codex"}, "", "com.openai.codex", []string{"codex.exe", "chatgpt.exe"}},
+		{knobTarget{agent: "codex", session: &agent.Session{Agent: "codex", SessionID: "codex:t1"}}, "codex://threads/t1", "com.openai.codex", []string{"codex.exe", "chatgpt.exe"}},
+		{knobTarget{agent: "claude-code", session: &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1"}}, "claude://code/continue?session=s1", "com.anthropic.claudefordesktop", []string{"claude.exe"}},
+		{knobTarget{agent: "cursor"}, "", "", nil},
 	}
 	for _, c := range cases {
-		link, bundle := jumpPlan(c.t)
-		if link != c.link || bundle != c.bundle {
-			t.Errorf("jumpPlan(%s) = %q, %q；想要 %q, %q", c.t.agent, link, bundle, c.link, c.bundle)
+		link, app := jumpPlan(c.t)
+		if link != c.link || app.BundleID != c.bundle || strings.Join(app.Exes, ",") != strings.Join(c.exes, ",") {
+			t.Errorf("jumpPlan(%s) = %q, %+v；想要 %q, %q, %v", c.t.agent, link, app, c.link, c.bundle, c.exes)
 		}
+	}
+}
+
+// 按下旋钮：先发深链接再切窗口；只有 Agent、没链接、又没开窗口时才启动应用。
+func TestKnobJump(t *testing.T) {
+	type call struct{ kind, arg string }
+	run := func(target knobTarget, shown bool) (string, []call) {
+		var calls []call
+		k := &knob{
+			openLink: func(l string) error { calls = append(calls, call{"link", l}); return nil },
+			activate: func(a sys.App) (bool, error) { calls = append(calls, call{"activate", a.BundleID}); return shown, nil },
+			launch:   func(a sys.App) error { calls = append(calls, call{"launch", a.Launch}); return nil },
+		}
+		return k.jump(target), calls
+	}
+	sess := &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1", Name: "proj"}
+	note, calls := run(knobTarget{agent: "claude-code", session: sess}, true)
+	if len(calls) != 2 || calls[0] != (call{"link", "claude://code/continue?session=s1"}) || calls[1] != (call{"activate", "com.anthropic.claudefordesktop"}) {
+		t.Errorf("会话：应先发链接再切窗口，实际 %v", calls)
+	}
+	if !strings.HasPrefix(note, "已跳到") {
+		t.Errorf("提示不对：%q", note)
+	}
+	// Codex 只有 Agent、窗口不在：启动它
+	_, calls = run(knobTarget{agent: "codex"}, false)
+	if len(calls) != 2 || calls[0].kind != "activate" || calls[1] != (call{"launch", "codex://"}) {
+		t.Errorf("Codex 没开窗口时应启动，实际 %v", calls)
+	}
+	// Codex 窗口在：只切过去，不再启动
+	_, calls = run(knobTarget{agent: "codex"}, true)
+	if len(calls) != 1 || calls[0].kind != "activate" {
+		t.Errorf("Codex 窗口在时只切窗口，实际 %v", calls)
+	}
+	// 有链接时即使没找到窗口也不另外启动（链接本身会拉起应用）
+	_, calls = run(knobTarget{agent: "claude-code", session: sess}, false)
+	for _, c := range calls {
+		if c.kind == "launch" {
+			t.Errorf("有链接时不应再启动应用，实际 %v", calls)
+		}
+	}
+	// 不认识的工具
+	if note, calls := run(knobTarget{agent: "cursor"}, false); len(calls) != 0 || !strings.Contains(note, "不知道怎么打开") {
+		t.Errorf("不认识的工具：%q %v", note, calls)
 	}
 }
 

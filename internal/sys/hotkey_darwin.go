@@ -13,15 +13,6 @@ import (
 	"sync/atomic"
 )
 
-// KnobKey 是旋钮的一个动作。
-type KnobKey int
-
-const (
-	KnobPrev  KnobKey = iota + 1 // 左转（逆时针）
-	KnobNext                     // 右转（顺时针）
-	KnobPress                    // 按下
-)
-
 // knobHotkey 是一个旋钮热键：虚拟键码 + Carbon 修饰键位 → 动作。
 type knobHotkey struct {
 	code, mods C.int

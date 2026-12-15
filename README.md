@@ -79,16 +79,17 @@ yogod hook install --agent cursor     # 打印要合并进工具配置的片段
 —— 比如让 Codex 显示 DeepSeek 鲸、Claude Code 换成照官方形象画的「Claude 小人」（黑眼睛、小手、短腿）。绑定存在 `settings.json` 的
 `companion_faces` 里。
 
-**旋钮**（macOS）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：
+**旋钮**（macOS、Windows）：在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键：
 
 | 旋钮 | 组合键（HUB 用宏发） | 单键（键位表里有时） |
 |---|---|---|
-| 左转 | Ctrl+Option+⌘+F10 | F18 |
-| 右转 | Ctrl+Option+⌘+F9 | F19 |
-| 按下 | Ctrl+Option+⌘+F8 | F20 |
+| 左转 | Ctrl+Alt+Win+F10（macOS 上是 Ctrl+Option+⌘） | F18 |
+| 右转 | Ctrl+Alt+Win+F9 | F19 |
+| 按下 | Ctrl+Alt+Win+F8 | F20 |
 
 HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt、Left Win、F10（F9 / F8），
 再按相反顺序逐个抬起，然后绑到旋钮上。宏里每个按下的键都要有对应的抬起，否则修饰键会卡住。
+同一组宏两边都能用：HUB 里的 Win 在 macOS 上就是 ⌘。
 不用 F11 / F12：macOS 默认把 F11 当「显示桌面」，HUB 录宏时收不到这个键。
 
 - 转动：先在**等你处理**的会话（等你授权 / 等你补充 / 出错）之间切换，再到每个 Agent
@@ -97,7 +98,9 @@ HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt
 - 按下：跳到选中会话所在的应用 —— Claude Code 桌面版用
   `claude://code/continue?session=<会话 id>`，Codex 桌面版用 `codex://threads/<线程 id>`；
   只选了 Agent（yogod 还没收到它的会话）就打开它最近的会话（Claude）或应用本身（Codex）；
-  没选就跳最该处理的那个
+  没选就跳最该处理的那个。发完链接再把应用窗口切到前台：macOS 上窗口在别的桌面也会切过去；
+  Windows 上按进程名（`claude.exe`；Codex 认 `codex.exe` 和 `chatgpt.exe`）找主窗口，
+  最小化的先还原
 
 热键用系统的全局热键接口注册，只认这三个键，不需要「输入监控」或「辅助功能」授权；
 控制台「Coding 伴侣」页底部的三个按钮、`POST /api/knob` 效果相同。

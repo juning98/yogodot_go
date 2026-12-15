@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -29,8 +28,9 @@ var knobAgents = []string{"claude-code", "codex"}
 // 旋钮本身由用户在官方 HUB 里映射成热键，见 sys.StartKnobKeys。
 type knob struct {
 	a        *app
-	open     func(args ...string) error          // 执行 open(1)；测试替换
-	activate func(bundleID string) (bool, error) // 把应用连同窗口切到前台；测试替换
+	openLink func(string) error          // 打开深链接；测试替换
+	activate func(sys.App) (bool, error) // 把应用的窗口切到前台；没有窗口返回 false；测试替换
+	launch   func(sys.App) error         // 启动没在运行的应用；测试替换
 
 	// mu 让旋钮动作一次一个；sel 单独原子读写 —— 广播状态时会回头读选中项，
 	// 那条路不能再去抢 mu（handle 持着 mu 时会广播）。
@@ -42,8 +42,9 @@ type knob struct {
 func newKnob(a *app) *knob {
 	return &knob{
 		a:        a,
-		open:     func(args ...string) error { return exec.Command("open", args...).Run() },
+		openLink: sys.OpenBrowser,
 		activate: sys.ActivateApp,
+		launch:   sys.LaunchApp,
 	}
 }
 
@@ -119,29 +120,7 @@ func (k *knob) handle(key sys.KnobKey) string {
 		if t == nil {
 			return "没有可以跳转的 Agent"
 		}
-		link, bundle := jumpPlan(*t)
-		if link == "" && bundle == "" {
-			return fmt.Sprintf("不知道怎么打开 %s", t.agent)
-		}
-		if link != "" {
-			if err := k.open(link); err != nil {
-				logf("旋钮跳转失败 %s：%v", link, err)
-				return "跳转失败：" + err.Error()
-			}
-		}
-		if bundle != "" {
-			// 深链接只让应用收到地址；窗口在别的桌面时要显式激活才会切过去
-			running, err := k.activate(bundle)
-			if err != nil {
-				logf("旋钮激活 %s 失败：%v", bundle, err)
-			}
-			if !running && link == "" {
-				if err := k.open("-b", bundle); err != nil { // 没在运行：启动它
-					return "跳转失败：" + err.Error()
-				}
-			}
-		}
-		return "已跳到 " + targetLabel(*t)
+		return k.jump(*t)
 	}
 
 	if len(targets) == 0 {
@@ -255,25 +234,53 @@ func targetLabel(t knobTarget) string {
 	return t.agent
 }
 
-// agentBundles 是各 Agent 桌面应用的 bundle id。
-var agentBundles = map[string]string{
-	"claude-code": "com.anthropic.claudefordesktop",
-	"claude":      "com.anthropic.claudefordesktop",
-	"codex":       "com.openai.codex",
+// 各 Agent 的桌面应用。Windows 上按进程名找窗口；Codex 桌面版在 macOS 上就叫 ChatGPT
+// （bundle id 是 com.openai.codex），所以 Windows 上两个进程名都认。
+var (
+	claudeApp = sys.App{BundleID: "com.anthropic.claudefordesktop", Exes: []string{"claude.exe"}, Launch: "claude://"}
+	codexApp  = sys.App{BundleID: "com.openai.codex", Exes: []string{"codex.exe", "chatgpt.exe"}, Launch: "codex://"}
+	agentApps = map[string]sys.App{"claude-code": claudeApp, "claude": claudeApp, "codex": codexApp}
+)
+
+// jump 打开选中项：先发深链接（应用收到后切到那个会话），再把应用窗口切到前台 ——
+// yogod 在后台运行，只发深链接时窗口可能留在别的桌面或被前台锁挡住。
+// 只有 Agent、没有链接且应用没开窗口时启动它。
+func (k *knob) jump(t knobTarget) string {
+	link, app := jumpPlan(t)
+	if link == "" && !app.Known() {
+		return fmt.Sprintf("不知道怎么打开 %s", t.agent)
+	}
+	if link != "" {
+		if err := k.openLink(link); err != nil {
+			logf("旋钮跳转失败 %s：%v", link, err)
+			return "跳转失败：" + err.Error()
+		}
+	}
+	if app.Known() {
+		shown, err := k.activate(app)
+		if err != nil {
+			logf("旋钮激活 %s 失败：%v", t.agent, err)
+		}
+		if !shown && link == "" {
+			if err := k.launch(app); err != nil {
+				return "跳转失败：" + err.Error()
+			}
+		}
+	}
+	return "已跳到 " + targetLabel(t)
 }
 
-// jumpPlan 返回打开这一项要用的深链接和应用 bundle id（都可能为空）。
+// jumpPlan 返回打开这一项要用的深链接和应用（都可能为空）。
 //
-// 有会话就跳到那个会话；只有 Agent 时 Claude 打开最近的会话、Codex 只激活应用。
-// 深链接之后还要激活应用：yogod 在后台运行，只发深链接时窗口在别的桌面不会切过去。
-func jumpPlan(t knobTarget) (link, bundle string) {
-	bundle = agentBundles[t.agent]
+// 有会话就跳到那个会话；只有 Agent 时 Claude 打开最近的会话、Codex 只切到应用。
+func jumpPlan(t knobTarget) (link string, app sys.App) {
+	app = agentApps[t.agent]
 	if t.session != nil {
 		link = jumpURL(*t.session)
 	} else if t.agent == "claude-code" || t.agent == "claude" {
 		link = "claude://code/continue?session=last"
 	}
-	return link, bundle
+	return link, app
 }
 
 func sessionLabel(s agent.Session) string {

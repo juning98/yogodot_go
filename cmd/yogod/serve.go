@@ -291,7 +291,8 @@ func runServe(addr string, noTray, noConsole bool) error {
 			},
 			OnExit: stop,
 		}
-		// 旋钮：官方 HUB 里映射成 F18 / F19 / F20，热键由菜单栏的主循环派发
+		// 旋钮：官方 HUB 里映射成 F18–F20 或 Ctrl+Alt+Win(⌘)+F10/F9/F8。macOS 由菜单栏的主循环派发，
+		// Windows 由自己的热键线程派发
 		if err := sys.StartKnobKeys(func(k sys.KnobKey) {
 			a.controlMu.Lock()
 			note := a.knob.handle(k)

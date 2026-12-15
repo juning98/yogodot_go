@@ -440,8 +440,8 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:13px}
     </div>
     <div class="sect">
       <h2>旋钮</h2>
-      <div class="sub">先在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键。键位表只有 F1–F12 时,新建三个宏:按下 Left Ctrl、Left Alt、Left Win、F10(右转用 F9,按下用 F8),再按相反顺序逐个抬起,绑到旋钮上;键位表里有 F18–F20 就直接映射 F18 / F19 / F20。转动:先在等你处理的会话(授权、提问、出错)之间切换,再到 Claude Code、Codex 等每个 Agent —— 没有会话在等时也能在它们之间切,点阵屏显示选中的那张脸;按下:跳到选中的会话,只选了 Agent 就打开它最近的会话或应用。下面三个按钮效果相同。</div>
-      <div class="codeblock" style="margin-top:10px"><span class="cmd">左转 = Ctrl+Option+⌘+F10 或 F18 · 右转 = Ctrl+Option+⌘+F9 或 F19 · 按下 = Ctrl+Option+⌘+F8 或 F20</span></div>
+      <div class="sub">先在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键。键位表只有 F1–F12 时,新建三个宏:按下 Left Ctrl、Left Alt、Left Win、F10(右转用 F9,按下用 F8),再按相反顺序逐个抬起,绑到旋钮上(macOS 和 Windows 用同一组宏);键位表里有 F18–F20 就直接映射 F18 / F19 / F20。转动:先在等你处理的会话(授权、提问、出错)之间切换,再到 Claude Code、Codex 等每个 Agent —— 没有会话在等时也能在它们之间切,点阵屏显示选中的那张脸;按下:跳到选中的会话,只选了 Agent 就打开它最近的会话或应用。下面三个按钮效果相同。</div>
+      <div class="codeblock" style="margin-top:10px"><span class="cmd">左转 = Ctrl+Alt+Win+F10 或 F18 · 右转 = Ctrl+Alt+Win+F9 或 F19 · 按下 = Ctrl+Alt+Win+F8 或 F20(macOS 上 Alt=Option、Win=⌘)</span></div>
       <div class="btnrow" style="padding-top:12px">
         <button class="btn" id="knobPrev">← 上一个</button>
         <button class="btn" id="knobPress">跳转</button>
@@ -925,7 +925,7 @@ async function setFace(ag,sid){
   if(!await post("/api/settings",{companion_faces:next}))return;
   faces=next;buildFaces();
 }
-/* ── 旋钮(F18/F19/F20 或页面按钮) ── */
+/* ── 旋钮(F18/F19/F20、Ctrl+Alt+Win+F10/F9/F8 或页面按钮) ── */
 async function knob(action){
   const r=await fetch("/api/knob",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
   const d=await r.json().catch(()=>({}));
