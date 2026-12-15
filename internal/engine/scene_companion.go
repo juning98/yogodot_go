@@ -236,13 +236,19 @@ func (c *CompanionScene) resolve() (name string, st agent.State) {
 	st = agent.StateIdle
 	name = "generic"
 
-	// 旋钮正选着某个会话：直接显示它，不做完成/出错的回退
+	// 旋钮正选着某个会话：直接显示它。出错照旧显示（旋钮就是把它当成要处理的项列出来的）；
+	// 完成和默认显示一样只演 CompanionHold —— 会话在下一轮之前一直是完成态，
+	// 不回退的话选中它就永远是绿色。
 	if sel := c.focused(); sel != nil {
 		name = c.FaceFor(sel.Agent)
 		if _, ok := compCellsByName[name]; !ok {
 			name = "generic"
 		}
-		return name, sel.State
+		st = sel.State
+		if st == agent.StateDone && sel.EventAt > 0 && time.Since(time.UnixMilli(sel.EventAt)) > CompanionHold {
+			st = agent.StateIdle
+		}
+		return name, st
 	}
 
 	topSnapshot := c.Store.Top()

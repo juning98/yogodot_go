@@ -482,3 +482,33 @@ func TestClawdDarkEyes(t *testing.T) {
 		}
 	}
 }
+
+// 旋钮选中一个早就完成的会话：和默认显示一样，完成只演 CompanionHold，之后是空闲，
+// 不让绿色一直挂着；刚完成的仍然显示完成。
+func TestCompanionKnobFocusDoneFallsBackToIdle(t *testing.T) {
+	st := agent.NewStore()
+	old := time.Now().Add(-10 * time.Second).UnixMilli()
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e1", OccurredAt: old - 1000})
+	st.Apply(agent.Event{Name: agent.EvTurnCompleted, SessionID: "claude-code:a", TurnID: "1", Agent: "claude-code", EventID: "e2", OccurredAt: old})
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "codex:b", TurnID: "1", Agent: "codex", EventID: "e3"})
+	c := &CompanionScene{Store: st}
+	var claudeKey string
+	for _, s := range st.Snapshot().Sessions {
+		if s.Agent == "claude-code" {
+			claudeKey = s.Key
+			if s.State != agent.StateDone {
+				t.Fatalf("前提：claude 会话应是完成态，实际 %s", s.State)
+			}
+		}
+	}
+	c.SetFocus(claudeKey, time.Minute)
+	if name, state := c.resolve(); name != "claude-code" || state != agent.StateIdle {
+		t.Fatalf("10 秒前完成的会话被选中时应显示空闲，实际 %s/%s", name, state)
+	}
+
+	st.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "claude-code:a", TurnID: "2", Agent: "claude-code", EventID: "e4"})
+	st.Apply(agent.Event{Name: agent.EvTurnCompleted, SessionID: "claude-code:a", TurnID: "2", Agent: "claude-code", EventID: "e5"})
+	if _, state := c.resolve(); state != agent.StateDone {
+		t.Fatalf("刚完成的会话被选中时应显示完成，实际 %s", state)
+	}
+}
