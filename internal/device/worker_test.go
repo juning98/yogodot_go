@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,15 @@ type fakeLink struct {
 	packets      []proto.Packet
 	ignoreWrites bool
 	staging      *proto.Config
+	// noEndLEDReply 让「结束逐键推流」（cmd 47）没有回包。
+	noEndLEDReply bool
+}
+
+// fakeEndKeySync 模拟固件收到 cmd 47：背光停在逐键推流时切回推流前的灯效（真机实测）。
+func fakeEndKeySync(cfg *proto.Config) {
+	if cfg[proto.OffBLMode] == proto.BLModeStream {
+		cfg[proto.OffBLMode] = 4
+	}
 }
 
 func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
@@ -48,8 +58,13 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 		reply = append([]byte{}, f.cfg[p.Offset:int(p.Offset)+int(p.Length)]...)
 	case proto.CmdPowerInfo:
 		reply = []byte{80, 0}
-	case proto.CmdEndSyncDot, proto.CmdEndSyncLED:
+	case proto.CmdEndSyncDot:
 		reply = []byte{0}
+	case proto.CmdEndSyncLED:
+		fakeEndKeySync(&f.cfg)
+		if !f.noEndLEDReply {
+			reply = []byte{0}
+		}
 	}
 	if reply != nil {
 		f.c.mu.Lock()
@@ -435,8 +450,8 @@ func TestOwnLateReplyIsNotForeign(t *testing.T) {
 	}
 }
 
-// 读配置以外的命令只认序号：电量回包的偏移和请求不一样也照收（回显格式没逐条实测）。
-func TestNonConfigRepliesMatchBySeqOnly(t *testing.T) {
+// 读配置以外的命令不比偏移：电量回包的偏移和请求不一样也照收。
+func TestNonConfigRepliesIgnoreOffset(t *testing.T) {
 	c, _ := fakeController(t)
 	ch := make(chan []byte, 1)
 	c.mu.Lock()
@@ -514,5 +529,103 @@ func TestKeyboardOwnReportsUsersBacklight(t *testing.T) {
 	}
 	if got[proto.OffBLMode] != 2 || got[proto.OffBLR] != 255 {
 		t.Fatalf("回调拿到的背光不对：%v", got)
+	}
+}
+
+// 等电量时先到一包同序号、不同命令的回包（官方 HUB 读配置的回包）：不能当成电量，
+// 还要让路；之后自己的电量回包照常投递。
+func TestSameSeqOtherCommandIsNotMine(t *testing.T) {
+	c, _ := fakeController(t)
+	ch := make(chan []byte, 1)
+	c.mu.Lock()
+	c.pending[9] = pendingReq{ch: ch, cmd: proto.CmdPowerInfo, off: 0}
+	c.mu.Unlock()
+	c.handleReply(replyBytes(t, proto.CmdReadConfig, 0, 24, 9, []byte{4, 100}))
+	select {
+	case b := <-ch:
+		t.Fatalf("别的命令的回包被当成电量：%v", b[:2])
+	default:
+	}
+	if !c.Shared() {
+		t.Fatal("看到别的程序的配置回包后应让路")
+	}
+	c.handleReply(replyBytes(t, proto.CmdPowerInfo, 0, 2, 9, []byte{70, 0}))
+	select {
+	case b := <-ch:
+		if b[0] != 70 {
+			t.Fatalf("电量数据不对：%v", b[:2])
+		}
+	default:
+		t.Fatal("自己的电量回包应照常投递")
+	}
+
+	// 等「结束逐键推流」时也一样
+	c2, _ := fakeController(t)
+	ch2 := make(chan []byte, 1)
+	c2.mu.Lock()
+	c2.pending[5] = pendingReq{ch: ch2, cmd: proto.CmdEndSyncLED, off: 0}
+	c2.mu.Unlock()
+	c2.handleReply(replyBytes(t, proto.CmdWriteConfig, 0, 24, 5, nil))
+	select {
+	case <-ch2:
+		t.Fatal("HUB 写配置的回包被当成结束推流的回包")
+	default:
+	}
+	if !c2.Shared() {
+		t.Fatal("看到别的程序写配置后应让路")
+	}
+}
+
+// 「结束逐键推流」没有回包：不能当作已经交还背光；恢复失败就不记成已应用，下次再试。
+func TestEndKeySyncWithoutReplyFails(t *testing.T) {
+	c, f := fakeController(t)
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	f.noEndLEDReply = true
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	if err := c.ApplyMode(context.Background(), mode); err == nil {
+		t.Fatal("cmd 47 没有回包时应用模式应报错")
+	}
+	if c.appliedMode != nil {
+		t.Fatal("恢复没确认时不应记成已应用")
+	}
+	f.mu.Lock()
+	f.noEndLEDReply = false
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	f.mu.Unlock()
+	if err := c.ApplyMode(context.Background(), mode); err != nil {
+		t.Fatalf("有回包后重试应成功：%v", err)
+	}
+	if c.appliedMode == nil || f.cfg[proto.OffBLMode] == proto.BLModeStream {
+		t.Fatal("重试后背光应已离开推流模式并记成已应用")
+	}
+}
+
+// 用备份恢复背光后要回读确认：写没生效（固件没收下）就报错、不记成已应用。
+func TestBacklightRestoreIsReadBack(t *testing.T) {
+	restore := proto.Patch{proto.OffBLMode: 4, proto.OffBLBright: 55, proto.OffBLR: 10}
+	c, f := fakeController(t)
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	f.cfg = f.cfg.Patch(mode.Patch()) // 点阵配置已经是这个模式的：唯一要写的是背光还原
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	f.ignoreWrites = true
+	c.SetBacklightRestore(restore)
+	err := c.ApplyMode(context.Background(), mode)
+	if err == nil || !strings.Contains(err.Error(), "背光恢复没生效") {
+		t.Fatalf("写没生效时应报背光恢复没生效，实际 %v", err)
+	}
+	if c.appliedMode != nil {
+		t.Fatal("恢复没确认时不应记成已应用")
+	}
+	f.mu.Lock()
+	f.ignoreWrites = false
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	f.mu.Unlock()
+	if err := c.ApplyMode(context.Background(), mode); err != nil {
+		t.Fatalf("写生效后应成功：%v", err)
+	}
+	for off, want := range restore {
+		if f.cfg[off] != want {
+			t.Fatalf("字段 %d = %d，应为 %d", off, f.cfg[off], want)
+		}
 	}
 }

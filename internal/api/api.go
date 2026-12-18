@@ -56,9 +56,13 @@ type Deps struct {
 	// SetFaces 由 main 提供：「工具 → 形状」绑定（整体替换）。
 	SetFaces func(map[string]string)
 	// Knob 由 main 提供：执行一次旋钮动作（"prev" / "next" / "press"），返回说明。
+	// 它自己加控制锁，而且只锁选目标那一步（跳转切窗口在锁外），所以 /api/knob
+	// 不走 Handler 的整请求加锁。
 	Knob func(action string) (string, error)
 	// KnobSel 由 main 提供：旋钮当前选中的会话 key。
 	KnobSel func() string
+	// KnobNote 由 main 提供：最近一次旋钮动作的结果和时间（实体旋钮按下也会更新）。
+	KnobNote func() (string, time.Time)
 	// ApplyOutput 只发布全局参数，所有场景共用。
 	ApplyOutput func()
 	// SetIdlePolicy 由 main 提供：熄屏策略的热更新钩子（省电监视器阈值）。
@@ -99,7 +103,8 @@ func New(d Deps) *Server {
 // Handler 返回 http.Handler。
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// /api/knob 自己管锁：选目标在控制锁里，跳转（切窗口）在锁外，见 Deps.Knob
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/knob" {
 			lock := s.d.Control
 			if lock == nil {
 				lock = &s.commands
@@ -181,6 +186,9 @@ type State struct {
 	Version string `json:"version"`
 	// KnobSel 是旋钮当前选中的会话 key；空串 = 没选。
 	KnobSel string `json:"knobSel"`
+	// KnobNote / KnobNoteAt 是最近一次旋钮动作的结果和时间（Unix 毫秒）；没有过就省略。
+	KnobNote   string `json:"knobNote,omitempty"`
+	KnobNoteAt int64  `json:"knobNoteAt,omitempty"`
 }
 
 func (s *Server) state() State {
@@ -207,6 +215,11 @@ func (s *Server) state() State {
 	st.Pattern = cfg.Pattern
 	st.ExePath = s.d.ExePath
 	st.Version = s.d.Version
+	if s.d.KnobNote != nil {
+		if text, at := s.d.KnobNote(); text != "" {
+			st.KnobNote, st.KnobNoteAt = text, at.UnixMilli()
+		}
+	}
 	if s.d.KnobSel != nil {
 		st.KnobSel = s.d.KnobSel()
 	}

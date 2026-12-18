@@ -200,9 +200,10 @@ func runServe(addr string, noTray, noConsole bool) error {
 		SetFaces: comp.SetFaces,
 		Knob: func(action string) (string, error) {
 			key := map[string]sys.KnobKey{"prev": sys.KnobPrev, "next": sys.KnobNext, "press": sys.KnobPress}[action]
-			return a.knob.handle(key), nil
+			return a.knobAction(key), nil
 		},
-		KnobSel: func() string { return a.knob.selectedSession() },
+		KnobSel:  func() string { return a.knob.selectedSession() },
+		KnobNote: func() (string, time.Time) { return a.knob.lastNote() },
 		SetIdleAgent: func(id string) {
 			comp.SetIdleAgent(id)
 		},
@@ -294,10 +295,7 @@ func runServe(addr string, noTray, noConsole bool) error {
 		// 旋钮：官方 HUB 里映射成 F18–F20 或 Ctrl+Alt+Win(⌘)+F10/F9/F8。macOS 由菜单栏的主循环派发，
 		// Windows 由自己的热键线程派发
 		if err := sys.StartKnobKeys(func(k sys.KnobKey) {
-			a.controlMu.Lock()
-			note := a.knob.handle(k)
-			a.controlMu.Unlock()
-			logf("旋钮：%s", note)
+			logf("旋钮：%s", a.knobAction(k))
 		},
 			func(err error) { logf("旋钮热键不可用：%v", err) }); err != nil {
 			logf("旋钮热键不可用：%v", err)
@@ -667,4 +665,19 @@ func (a *app) controlScene(id string, comp *engine.CompanionScene) error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	return a.switchScene(id, comp)
+}
+
+// knobAction 执行一次旋钮动作：在控制锁里选目标、更新选中状态；按下时出锁后再跳转 ——
+// 打开链接、切窗口可能被卡住的前台应用拖住，不能连带卡住控制台操作和 hook 上报。
+// 结果记下来广播给控制台，实体旋钮按下没切过去时页面上也看得到。
+func (a *app) knobAction(key sys.KnobKey) string {
+	a.controlMu.Lock()
+	note, t := a.knob.handle(key)
+	a.controlMu.Unlock()
+	if t != nil {
+		note = a.knob.jump(*t)
+	}
+	a.knob.last.Store(&knobNote{text: note, at: time.Now()})
+	a.api.Broadcast()
+	return note
 }

@@ -33,6 +33,9 @@ func (l *echoLink) Write(ctx context.Context, raw []byte) error {
 		data = []byte{70, 0}
 	case proto.CmdEndSyncDot:
 		data = []byte{0}
+	case proto.CmdEndSyncLED:
+		fakeEndKeySync(&l.cfg)
+		data = []byte{0}
 	}
 	inject := l.inject
 	l.mu.Unlock()
@@ -86,8 +89,9 @@ func TestNormalTrafficNeverPausesItself(t *testing.T) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	// 第一步是逐键推流模式（254），之后「背光归键盘」不再碰背光字段
-	if l.cfg[proto.OffBLMode] != proto.BLModeStream || l.cfg[proto.OffDotBright] != 60 {
+	// 第一步留下逐键推流模式（254）；进入「背光归键盘」时结束推流一次，固件切回
+	// 推流前的灯效（假键盘里是 4），之后不再碰背光字段
+	if l.cfg[proto.OffBLMode] != 4 || l.cfg[proto.OffDotBright] != 60 {
 		t.Fatalf("配置不对：blMode=%d dotBright=%d", l.cfg[proto.OffBLMode], l.cfg[proto.OffDotBright])
 	}
 }
@@ -118,6 +122,32 @@ func TestConfigReadIgnoresForeignReplyWithSameSeq(t *testing.T) {
 		if cfg[i] != byte(i) {
 			t.Fatalf("offset %d 读成了 %d：拿了别的程序的回包", i, cfg[i])
 		}
+	}
+	if !c.Shared() {
+		t.Fatal("看到别的程序读配置后应让路")
+	}
+}
+
+// 端到端：读电量时先到一包同序号的官方 HUB 配置回包 —— 电量照样读对，并且让路。
+func TestPowerReadIgnoresForeignReplyWithSameSeq(t *testing.T) {
+	c, l := echoController(t)
+	l.mu.Lock()
+	l.inject = func(p proto.Packet) []byte {
+		if p.Cmd != proto.CmdPowerInfo {
+			return nil
+		}
+		fake := proto.NewLen(proto.CmdReadConfig, 0, 24, []byte{4, 100, 3})
+		fake.Seq = p.Seq
+		b, _ := fake.Marshal()
+		return b[:]
+	}
+	l.mu.Unlock()
+	pw, err := c.powerInfo(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw == nil || pw.Percent != 70 {
+		t.Fatalf("电量应是 70，实际 %+v（拿了别的程序的回包）", pw)
 	}
 	if !c.Shared() {
 		t.Fatal("看到别的程序读配置后应让路")

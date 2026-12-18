@@ -37,6 +37,22 @@ type knob struct {
 	mu    sync.Mutex
 	sel   atomic.Value // string：选中项的 id（见 knobTarget）
 	selAt atomic.Int64 // 最近一次转动的时间（UnixNano）；超过 knobFocus 选中就失效
+
+	last atomic.Pointer[knobNote] // 最近一次旋钮动作的结果，控制台显示（实体旋钮也看得到）
+}
+
+// knobNote 是一次旋钮动作的结果。
+type knobNote struct {
+	text string
+	at   time.Time
+}
+
+// lastNote 返回最近一次旋钮动作的结果和时间；没有过返回零值。
+func (k *knob) lastNote() (string, time.Time) {
+	if n := k.last.Load(); n != nil {
+		return n.text, n.at
+	}
+	return "", time.Time{}
 }
 
 func newKnob(a *app) *knob {
@@ -102,11 +118,13 @@ func knobTargets(snap agent.Snapshot) []knobTarget {
 	return out
 }
 
-// handle 执行一次旋钮动作，返回给页面看的一句话。
+// handle 执行一次旋钮动作里要加锁的部分：转动时选中下一项，按下时确定跳转目标、
+// 清掉选中状态。返回给页面看的一句话；按下且有目标时返回要跳的目标，由调用方在
+// 释放锁之后调用 jump（见 app.knobAction）—— 打开链接、切窗口可能被卡住的前台
+// 应用拖住，不能连带卡住控制台操作和 hook 上报。
 //
-// 调用方必须持有 a.controlMu（锁序 controlMu → k.mu）：HTTP 的非 GET 请求本来就在
-// 这把锁里，热键回调自己加锁。所以这里切场景用不加锁的 switchScene。
-func (k *knob) handle(key sys.KnobKey) string {
+// 调用方必须持有 a.controlMu（锁序 controlMu → k.mu），所以这里切场景用不加锁的 switchScene。
+func (k *knob) handle(key sys.KnobKey) (string, *knobTarget) {
 	snap := k.a.ag.Snapshot()
 	targets := knobTargets(snap)
 	k.mu.Lock()
@@ -118,13 +136,13 @@ func (k *knob) handle(key sys.KnobKey) string {
 		k.a.comp.SetFocus("", 0)
 		k.a.api.Broadcast()
 		if t == nil {
-			return "没有可以跳转的 Agent"
+			return "没有可以跳转的 Agent", nil
 		}
-		return k.jump(*t)
+		return "", t
 	}
 
 	if len(targets) == 0 {
-		return "没有可以切换的 Agent"
+		return "没有可以切换的 Agent", nil
 	}
 	ids := make([]string, len(targets))
 	for i, t := range targets {
@@ -148,7 +166,7 @@ func (k *knob) handle(key sys.KnobKey) string {
 		}
 	}
 	k.a.api.Broadcast()
-	return fmt.Sprintf("%d/%d %s", idx+1, len(targets), targetLabel(t))
+	return fmt.Sprintf("%d/%d %s", idx+1, len(targets), targetLabel(t)), nil
 }
 
 // knobStep 算转一格之后选中第几项：没选中（或选中的已经不在列表里）时先选第一项，
@@ -244,8 +262,10 @@ var (
 
 // jump 打开选中项：先发深链接（应用收到后切到那个会话），再把应用窗口切到前台 ——
 // yogod 在后台运行，只发深链接时窗口可能留在别的桌面或被前台锁挡住。
-// 只有 Agent、没有链接且应用没开窗口时启动它。
+// 只有 Agent、没有链接且应用没开窗口时启动它。不持有任何锁调用（见 handle）。
+// 返回给用户看的结果，没切到前台也如实说。
 func (k *knob) jump(t knobTarget) string {
+	label := targetLabel(t)
 	link, app := jumpPlan(t)
 	if link == "" && !app.Known() {
 		return fmt.Sprintf("不知道怎么打开 %s", t.agent)
@@ -256,18 +276,22 @@ func (k *knob) jump(t knobTarget) string {
 			return "跳转失败：" + err.Error()
 		}
 	}
-	if app.Known() {
-		shown, err := k.activate(app)
-		if err != nil {
-			logf("旋钮激活 %s 失败：%v", t.agent, err)
-		}
-		if !shown && link == "" {
-			if err := k.launch(app); err != nil {
-				return "跳转失败：" + err.Error()
-			}
-		}
+	if !app.Known() {
+		return "已跳到 " + label
 	}
-	return "已跳到 " + targetLabel(t)
+	shown, err := k.activate(app)
+	if !shown && link == "" {
+		if lerr := k.launch(app); lerr != nil {
+			logf("旋钮启动 %s 失败：%v", t.agent, lerr)
+			return "跳转失败：" + lerr.Error()
+		}
+		return "已打开 " + label
+	}
+	if err != nil {
+		logf("旋钮激活 %s 失败：%v", t.agent, err)
+		return fmt.Sprintf("已打开 %s，但没能切到前台：%v", label, err)
+	}
+	return "已跳到 " + label
 }
 
 // jumpPlan 返回打开这一项要用的深链接和应用（都可能为空）。

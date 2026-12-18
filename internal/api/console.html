@@ -710,9 +710,20 @@ const PHASE={idle:"未开始",focus:"专注中",break:"休息中",alert:"时间�
 let state=null, themes=[], themeIdx=0, pomoAt=0;
 
 /* ── 状态渲染 ── */
+let knobNoteAt=0,knobNoteTimer=0;
+function showKnobNote(text){
+  $("knobNote").textContent=text||"";
+  clearTimeout(knobNoteTimer);
+  knobNoteTimer=setTimeout(()=>{$("knobNote").textContent=""},4000);
+}
 function renderState(s){
   state=s;
   buildPrompt();
+  // 旋钮结果(实体旋钮按下也会推过来):只显示新的、10 秒内的
+  if(s.knobNoteAt&&s.knobNoteAt!==knobNoteAt){
+    knobNoteAt=s.knobNoteAt;
+    if(Date.now()-s.knobNoteAt<10000)showKnobNote(s.knobNote);
+  }
   $("verTag").textContent=s.version?"v"+s.version:"";
   // 顶栏设备状态(字段名与服务端 JSON 小驼峰一一对应)
   const awake=s.device.connected&&s.device.awake;
@@ -929,8 +940,7 @@ async function setFace(ag,sid){
 async function knob(action){
   const r=await fetch("/api/knob",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
   const d=await r.json().catch(()=>({}));
-  $("knobNote").textContent=d.note||"";
-  setTimeout(()=>{$("knobNote").textContent=""},4000);
+  showKnobNote(d.note);
 }
 $("knobPrev").onclick=()=>knob("prev");
 $("knobNext").onclick=()=>knob("next");

@@ -510,14 +510,16 @@ func (c *Controller) handleReply(b []byte) {
 // isConfigCmd 报告是不是读写配置区的命令。
 func isConfigCmd(c proto.Cmd) bool { return c == proto.CmdReadConfig || c == proto.CmdWriteConfig }
 
-// replyMatches 判断回包是不是这条请求的。
-//
-// 读配置必须序号、命令、偏移都对上：拿错一段配置再写回去，会把键盘配置写坏。
-// 其它命令只认序号，和以前一样 —— 真机实测所有命令的回包都原样回显命令、偏移、
-// 长度和序号，但它们的回包里没有会被写回键盘的数据，不必收紧。
+// replyMatches 判断回包是不是这条请求的：序号和命令都要对上（真机实测所有命令的回包
+// 都原样回显命令和序号）。读配置还要对上偏移 —— 拿错一段配置再写回去，会把键盘配置
+// 写坏。命令不对的同序号回包（比如等电量或结束同步时先到的官方 HUB 配置回包）不收，
+// 交给 handleReply 判断要不要让路。
 func replyMatches(req pendingReq, p proto.Packet) bool {
+	if p.Cmd != req.cmd {
+		return false
+	}
 	if req.cmd == proto.CmdReadConfig {
-		return p.Cmd == req.cmd && p.Offset == req.off
+		return p.Offset == req.off
 	}
 	return true
 }
@@ -792,8 +794,12 @@ const endKeySyncSettle = 150 * time.Millisecond
 // 紧接着写下去的背光配置会被它随后的切换盖掉（真机实测写了 3 读回来是 4）。
 func (c *Controller) endKeySync(ctx context.Context) error {
 	debugf("结束逐键推流（cmd 47）")
-	if _, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), true); err != nil {
+	b, err := c.transact(ctx, proto.New(proto.CmdEndSyncLED, 0, nil), true)
+	if err != nil {
 		return err
+	}
+	if b == nil { // transact 超时返回 (nil, nil)：没回包就不能当作已经退出推流
+		return fmt.Errorf("device: 结束逐键推流没有回包")
 	}
 	select {
 	case <-time.After(endKeySyncSettle):

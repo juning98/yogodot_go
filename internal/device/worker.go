@@ -201,12 +201,18 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 			// 没在推流（真机实测：HUB 设的灯效 2 被切回 4）。所以只在背光确实停在推流
 			// 模式时才发；是用户自己的灯效就一个包都不发，只记下来作为以后还原的目标。
 			if cfg.BLMode() == proto.BLModeStream {
-				if restore := c.backlightRestore(); len(restore) > 0 {
+				restore := c.backlightRestore()
+				if len(restore) > 0 {
 					// patchConfig 改背光段前会先结束推流并等它生效，再写还原值
 					if _, err := c.patchConfig(ctx, restore); err != nil {
 						return err
 					}
 				} else if err := c.endKeySync(ctx); err != nil {
+					return err
+				}
+				// 只在恢复的这一次回读确认背光字段；没生效就不记成已应用，引擎稍后重试。
+				// 之后的日常对账仍然只看点阵。
+				if err := c.confirmBacklightRestored(ctx, restore); err != nil {
 					return err
 				}
 			} else {
@@ -216,6 +222,34 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 		c.appliedMode = &m
 		return nil
 	})
+}
+
+// confirmBacklightRestored 回读配置，确认背光已经离开逐键推流模式；有还原目标时
+// 还要每个字段都等于目标。固件切换是异步的，最多读 4 次、间隔 150ms。
+func (c *Controller) confirmBacklightRestored(ctx context.Context, restore proto.Patch) error {
+	cfg, err := c.readConfigApplied(ctx, restore)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; cfg.BLMode() == proto.BLModeStream && attempt < 3; attempt++ {
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if cfg, err = c.readConfig(ctx); err != nil {
+			return err
+		}
+	}
+	if cfg.BLMode() == proto.BLModeStream {
+		return fmt.Errorf("device: 背光恢复没生效：仍在逐键推流模式")
+	}
+	for off, want := range restore {
+		if cfg[off] != want {
+			return fmt.Errorf("device: 背光恢复没生效：字段 %d 回读 %d，应为 %d", off, cfg[off], want)
+		}
+	}
+	return nil
 }
 
 // SetBacklightRestore 设置「背光归键盘自己」时用来还原背光的字段（来自键盘原配置备份，

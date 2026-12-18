@@ -1,11 +1,16 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wednesque/yogod/internal/agent"
+	"github.com/wednesque/yogod/internal/api"
+	"github.com/wednesque/yogod/internal/device"
+	"github.com/wednesque/yogod/internal/engine"
+	"github.com/wednesque/yogod/internal/store"
 	"github.com/wednesque/yogod/internal/sys"
 )
 
@@ -80,20 +85,24 @@ func TestJumpPlan(t *testing.T) {
 	}
 }
 
-// 按下旋钮：先发深链接再切窗口；只有 Agent、没链接、又没开窗口时才启动应用。
+// 按下旋钮：先发深链接再切窗口；只有 Agent、没链接、又没开窗口时才启动应用；
+// 没切到前台要如实说。
 func TestKnobJump(t *testing.T) {
 	type call struct{ kind, arg string }
-	run := func(target knobTarget, shown bool) (string, []call) {
+	run := func(target knobTarget, shown bool, actErr error) (string, []call) {
 		var calls []call
 		k := &knob{
 			openLink: func(l string) error { calls = append(calls, call{"link", l}); return nil },
-			activate: func(a sys.App) (bool, error) { calls = append(calls, call{"activate", a.BundleID}); return shown, nil },
-			launch:   func(a sys.App) error { calls = append(calls, call{"launch", a.Launch}); return nil },
+			activate: func(a sys.App) (bool, error) {
+				calls = append(calls, call{"activate", a.BundleID})
+				return shown, actErr
+			},
+			launch: func(a sys.App) error { calls = append(calls, call{"launch", a.Launch}); return nil },
 		}
 		return k.jump(target), calls
 	}
 	sess := &agent.Session{Agent: "claude-code", SessionID: "claude-code:s1", Name: "proj"}
-	note, calls := run(knobTarget{agent: "claude-code", session: sess}, true)
+	note, calls := run(knobTarget{agent: "claude-code", session: sess}, true, nil)
 	if len(calls) != 2 || calls[0] != (call{"link", "claude://code/continue?session=s1"}) || calls[1] != (call{"activate", "com.anthropic.claudefordesktop"}) {
 		t.Errorf("会话：应先发链接再切窗口，实际 %v", calls)
 	}
@@ -101,25 +110,79 @@ func TestKnobJump(t *testing.T) {
 		t.Errorf("提示不对：%q", note)
 	}
 	// Codex 只有 Agent、窗口不在：启动它
-	_, calls = run(knobTarget{agent: "codex"}, false)
+	note, calls = run(knobTarget{agent: "codex"}, false, nil)
 	if len(calls) != 2 || calls[0].kind != "activate" || calls[1] != (call{"launch", "codex://"}) {
 		t.Errorf("Codex 没开窗口时应启动，实际 %v", calls)
 	}
+	if !strings.HasPrefix(note, "已打开") {
+		t.Errorf("启动后的提示不对：%q", note)
+	}
 	// Codex 窗口在：只切过去，不再启动
-	_, calls = run(knobTarget{agent: "codex"}, true)
+	_, calls = run(knobTarget{agent: "codex"}, true, nil)
 	if len(calls) != 1 || calls[0].kind != "activate" {
 		t.Errorf("Codex 窗口在时只切窗口，实际 %v", calls)
 	}
 	// 有链接时即使没找到窗口也不另外启动（链接本身会拉起应用）
-	_, calls = run(knobTarget{agent: "claude-code", session: sess}, false)
+	_, calls = run(knobTarget{agent: "claude-code", session: sess}, false, nil)
 	for _, c := range calls {
 		if c.kind == "launch" {
 			t.Errorf("有链接时不应再启动应用，实际 %v", calls)
 		}
 	}
+	// 窗口找到了却没切到前台（前台锁、系统拒绝）：告诉用户
+	note, _ = run(knobTarget{agent: "claude-code", session: sess}, true, errors.New("前台锁"))
+	if !strings.Contains(note, "没能切到前台") || !strings.Contains(note, "前台锁") {
+		t.Errorf("没切到前台时应如实提示，实际 %q", note)
+	}
 	// 不认识的工具
-	if note, calls := run(knobTarget{agent: "cursor"}, false); len(calls) != 0 || !strings.Contains(note, "不知道怎么打开") {
+	if note, calls := run(knobTarget{agent: "cursor"}, false, nil); len(calls) != 0 || !strings.Contains(note, "不知道怎么打开") {
 		t.Errorf("不认识的工具：%q %v", note, calls)
+	}
+}
+
+// 按下旋钮时，跳转（打开链接、切窗口）在控制锁和旋钮锁之外执行：跳转卡住时，
+// 控制台操作、hook 上报和下一次转动都不能跟着卡住；结果记下来给控制台看。
+func TestKnobPressJumpsOutsideLocks(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := agent.NewStore()
+	ag.Apply(agent.Event{Name: agent.EvUserMessage, SessionID: "claude-code:s1", TurnID: "1", Agent: "claude-code", EventID: "e1"})
+	a := &app{st: st, dev: &device.Controller{}, ag: ag}
+	a.eng = engine.New(a.dev, engine.Options{})
+	a.comp = &engine.CompanionScene{Store: ag}
+	a.api = api.New(api.Deps{Control: &a.controlMu, Engine: a.eng, Device: a.dev, Settings: st, Agent: ag,
+		Pomodoro: engine.NewPomodoro(engine.DefaultPresets[0])})
+	entered, release := make(chan struct{}), make(chan struct{})
+	a.knob = &knob{
+		a:        a,
+		openLink: func(string) error { close(entered); <-release; return nil },
+		activate: func(sys.App) (bool, error) { return true, nil },
+		launch:   func(sys.App) error { return nil },
+	}
+	done := make(chan string, 1)
+	go func() { done <- a.knobAction(sys.KnobPress) }()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("按下没有走到跳转")
+	}
+	if !a.controlMu.TryLock() {
+		t.Fatal("跳转期间还持有控制锁")
+	}
+	a.controlMu.Unlock()
+	if !a.knob.mu.TryLock() {
+		t.Fatal("跳转期间还持有旋钮锁")
+	}
+	a.knob.mu.Unlock()
+	close(release)
+	note := <-done
+	if !strings.HasPrefix(note, "已跳到") {
+		t.Fatalf("结果不对：%q", note)
+	}
+	if got, at := a.knob.lastNote(); got != note || at.IsZero() {
+		t.Fatalf("结果应记下来给控制台：%q %v", got, at)
 	}
 }
 
