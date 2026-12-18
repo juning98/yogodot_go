@@ -576,56 +576,137 @@ func TestSameSeqOtherCommandIsNotMine(t *testing.T) {
 	}
 }
 
-// 「结束逐键推流」没有回包：不能当作已经交还背光；恢复失败就不记成已应用，下次再试。
-func TestEndKeySyncWithoutReplyFails(t *testing.T) {
+// countCmd 数假键盘收到了几次某个命令。
+func countCmd(f *fakeLink, cmd proto.Cmd) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.packets {
+		if p.Cmd == cmd {
+			n++
+		}
+	}
+	return n
+}
+
+// watchOwnBacklight 记下 yogod 当成「用户自己的背光」存下来的每一份字段。
+func watchOwnBacklight(c *Controller) *[]proto.Patch {
+	var got []proto.Patch
+	var mu sync.Mutex
+	c.OnOwnBacklight(func(p proto.Patch) { mu.Lock(); got = append(got, p); mu.Unlock() })
+	return &got
+}
+
+// cmd 47 固件执行了、回包却丢了（背光已经离开推流模式，切到了固件记住的灯效 4）：
+// 点阵照常，状态里说明背光还原没完成；对账时补写还原值，不再发 cmd 47，
+// 也不能把固件切出来的灯效 4 当成用户自己的存下来。
+func TestRestoreFinishesAfterLostEndSyncReply(t *testing.T) {
+	restore := proto.Patch{proto.OffBLMode: 7, proto.OffBLBright: 55, proto.OffBLR: 10}
 	c, f := fakeController(t)
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	f.cfg = f.cfg.Patch(mode.Patch())
 	f.cfg[proto.OffBLMode] = proto.BLModeStream
 	f.noEndLEDReply = true
-	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
-	if err := c.ApplyMode(context.Background(), mode); err == nil {
-		t.Fatal("cmd 47 没有回包时应用模式应报错")
+	c.SetBacklightRestore(restore)
+	saved := watchOwnBacklight(c)
+
+	if err := c.ApplyMode(context.Background(), mode); err != nil {
+		t.Fatalf("背光还原失败不该挡住点阵：%v", err)
 	}
-	if c.appliedMode != nil {
-		t.Fatal("恢复没确认时不应记成已应用")
+	if c.appliedMode == nil {
+		t.Fatal("点阵模式应照常记成已应用")
 	}
+	if !c.blRestorePending || !strings.Contains(c.Status().Error, "背光还原没完成") {
+		t.Fatalf("应记着还原没完成并在状态里说明：pending=%v status=%q", c.blRestorePending, c.Status().Error)
+	}
+	if f.cfg[proto.OffBLMode] != 4 {
+		t.Fatalf("前提：cmd 47 已让固件切到灯效 4，实际 %d", f.cfg[proto.OffBLMode])
+	}
+
 	f.mu.Lock()
 	f.noEndLEDReply = false
-	f.cfg[proto.OffBLMode] = proto.BLModeStream
 	f.mu.Unlock()
-	if err := c.ApplyMode(context.Background(), mode); err != nil {
-		t.Fatalf("有回包后重试应成功：%v", err)
+	if err := c.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	if c.appliedMode == nil || f.cfg[proto.OffBLMode] == proto.BLModeStream {
-		t.Fatal("重试后背光应已离开推流模式并记成已应用")
+	for off, want := range restore {
+		if f.cfg[off] != want {
+			t.Fatalf("对账后应补写还原值：字段 %d = %d，应为 %d", off, f.cfg[off], want)
+		}
+	}
+	if c.blRestorePending || c.Status().Error != "" {
+		t.Fatalf("还原确认后应清掉待办和提示：pending=%v status=%q", c.blRestorePending, c.Status().Error)
+	}
+	if n := countCmd(f, proto.CmdEndSyncLED); n != 1 {
+		t.Fatalf("背光离开推流模式后不应再发 cmd 47，实际共 %d 次", n)
+	}
+	if len(*saved) != 0 {
+		t.Fatalf("固件切出来的灯效不能当成用户的背光存下来：%v", *saved)
 	}
 }
 
-// 用备份恢复背光后要回读确认：写没生效（固件没收下）就报错、不记成已应用。
+// 没有还原目标、cmd 47 回包丢了：对账时确认背光已经离开推流模式就算完成，不再发 cmd 47，
+// 也不把固件切出来的灯效记成用户的。
+func TestEndSyncWithoutReplyAndNoTarget(t *testing.T) {
+	c, f := fakeController(t)
+	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
+	f.cfg[proto.OffBLMode] = proto.BLModeStream
+	f.noEndLEDReply = true
+	saved := watchOwnBacklight(c)
+	if err := c.ApplyMode(context.Background(), mode); err != nil {
+		t.Fatalf("背光还原失败不该挡住点阵：%v", err)
+	}
+	if !c.blRestorePending {
+		t.Fatal("cmd 47 没回包时应记着还原没确认")
+	}
+	if err := c.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.blRestorePending {
+		t.Fatal("对账时确认背光已离开推流模式，应清掉待办")
+	}
+	if n := countCmd(f, proto.CmdEndSyncLED); n != 1 {
+		t.Fatalf("不应再发 cmd 47，实际共 %d 次", n)
+	}
+	if len(*saved) != 0 {
+		t.Fatalf("不应把固件切出来的灯效记成用户的：%v", *saved)
+	}
+}
+
+// 写还原值固件没收下：回读发现不对，状态里说明、点阵照常；固件恢复后对账时补写成功。
 func TestBacklightRestoreIsReadBack(t *testing.T) {
-	restore := proto.Patch{proto.OffBLMode: 4, proto.OffBLBright: 55, proto.OffBLR: 10}
+	restore := proto.Patch{proto.OffBLMode: 7, proto.OffBLBright: 55, proto.OffBLR: 10}
 	c, f := fakeController(t)
 	mode := Mode{Matrix: true, KeysOwn: true, Effect: -1}
 	f.cfg = f.cfg.Patch(mode.Patch()) // 点阵配置已经是这个模式的：唯一要写的是背光还原
 	f.cfg[proto.OffBLMode] = proto.BLModeStream
 	f.ignoreWrites = true
 	c.SetBacklightRestore(restore)
-	err := c.ApplyMode(context.Background(), mode)
-	if err == nil || !strings.Contains(err.Error(), "背光恢复没生效") {
-		t.Fatalf("写没生效时应报背光恢复没生效，实际 %v", err)
+	saved := watchOwnBacklight(c)
+	if err := c.ApplyMode(context.Background(), mode); err != nil {
+		t.Fatalf("背光还原失败不该挡住点阵：%v", err)
 	}
-	if c.appliedMode != nil {
-		t.Fatal("恢复没确认时不应记成已应用")
+	if !strings.Contains(c.Status().Error, "背光恢复没生效") {
+		t.Fatalf("状态里应说明回读不对，实际 %q", c.Status().Error)
 	}
 	f.mu.Lock()
 	f.ignoreWrites = false
-	f.cfg[proto.OffBLMode] = proto.BLModeStream
 	f.mu.Unlock()
-	if err := c.ApplyMode(context.Background(), mode); err != nil {
-		t.Fatalf("写生效后应成功：%v", err)
+	if err := c.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	for off, want := range restore {
 		if f.cfg[off] != want {
 			t.Fatalf("字段 %d = %d，应为 %d", off, f.cfg[off], want)
 		}
+	}
+	if c.blRestorePending {
+		t.Fatal("写生效后应清掉待办")
+	}
+	if n := countCmd(f, proto.CmdEndSyncLED); n != 1 {
+		t.Fatalf("不应再发 cmd 47，实际共 %d 次", n)
+	}
+	if len(*saved) != 0 {
+		t.Fatalf("不应把固件切出来的灯效记成用户的：%v", *saved)
 	}
 }

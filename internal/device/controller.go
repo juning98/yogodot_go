@@ -175,6 +175,11 @@ type Controller struct {
 	appliedMode *Mode // 仅设备工作循环读写
 	restoreBL   proto.Patch
 	onOwnBL     func(proto.Patch)
+	// blRestorePending：发现背光停在逐键推流、开始把它交还键盘，但还没回读确认（仅设备
+	// 工作循环读写）。这期间背光可能已经离开推流模式（cmd 47 生效了而回包丢了），
+	// 不能把这时读到的灯效当成用户自己的。
+	blRestorePending bool
+	restoreNote      string // 背光还原没完成的原因，状态里显示；c.mu 保护
 }
 
 // packetGap 是同一帧内包与包之间的空隙。
@@ -294,6 +299,9 @@ func (c *Controller) Status() Status {
 		power = &p
 	}
 	errText := c.lastErr
+	if errText == "" && c.restoreNote != "" {
+		errText = c.restoreNote
+	}
 	if time.Now().Before(c.sharedUntil) {
 		errText = "另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送"
 	}
@@ -746,6 +754,12 @@ func (c *Controller) writeConfig(ctx context.Context, cfg proto.Config) error {
 
 // PatchConfig 读-改-写，只动指定字节。
 func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.Config, error) {
+	return c.writePatch(ctx, patch, true)
+}
+
+// writePatch 同 patchConfig。endStream 为 false 时，改背光段也不先结束逐键推流：
+// 背光已经离开推流模式时用 —— cmd 47 不在推流时也会让固件切灯效（真机实测）。
+func (c *Controller) writePatch(ctx context.Context, patch proto.Patch, endStream bool) (proto.Config, error) {
 	if err := proto.CheckPatch(patch); err != nil {
 		return proto.Config{}, err
 	}
@@ -763,7 +777,7 @@ func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.
 	}
 	debugf("写配置：补丁 %v，背光 %v → %v", patch, cfg[2:10], out[2:10])
 	// 背光段没变时不结束背光同步（点阵操作不该打断背光推流）。
-	if !bytes.Equal(cfg[:24], out[:24]) {
+	if endStream && !bytes.Equal(cfg[:24], out[:24]) {
 		if err := c.endKeySync(ctx); err != nil {
 			return proto.Config{}, err
 		}
@@ -799,6 +813,11 @@ func (c *Controller) endKeySync(ctx context.Context) error {
 		return err
 	}
 	if b == nil { // transact 超时返回 (nil, nil)：没回包就不能当作已经退出推流
+		// 固件可能照样执行了，照样等它切完，免得调用方紧接着写的配置被盖掉
+		select {
+		case <-time.After(endKeySyncSettle):
+		case <-ctx.Done():
+		}
 		return fmt.Errorf("device: 结束逐键推流没有回包")
 	}
 	select {

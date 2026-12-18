@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +259,51 @@ func TestKnobStartsFromDisplayedItem(t *testing.T) {
 	k.selAt.Store(time.Now().UnixNano())
 	if cur := k.currentLocked(targets, snap); cur != "a:codex" {
 		t.Fatalf("显示期内应从选中项出发，实际 %q", cur)
+	}
+}
+
+// /api/knob 走真正的 HTTP 处理链（带控制锁的那层）：它自己管锁，不能被整请求加锁
+// 再锁一次而卡死；之后别的 POST 也照常能拿到控制锁。
+func TestKnobEndpointThroughHandler(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag := agent.NewStore()
+	a := &app{st: st, dev: &device.Controller{}, ag: ag}
+	a.eng = engine.New(a.dev, engine.Options{})
+	a.comp = &engine.CompanionScene{Store: ag}
+	a.api = api.New(api.Deps{Control: &a.controlMu, Engine: a.eng, Device: a.dev, Settings: st, Agent: ag,
+		Pomodoro: engine.NewPomodoro(engine.DefaultPresets[0]),
+		Knob: func(action string) (string, error) {
+			key := map[string]sys.KnobKey{"prev": sys.KnobPrev, "next": sys.KnobNext, "press": sys.KnobPress}[action]
+			return a.knobAction(key), nil
+		}})
+	a.knob = &knob{
+		a:        a,
+		openLink: func(string) error { return nil },
+		activate: func(sys.App) (bool, error) { return true, nil },
+		launch:   func(sys.App) error { return nil },
+	}
+	h := a.api.Handler()
+	for _, action := range []string{"next", "press"} {
+		done := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/knob", strings.NewReader(`{"action":"`+action+`"}`)))
+			done <- rec.Code
+		}()
+		select {
+		case code := <-done:
+			if code != http.StatusOK {
+				t.Fatalf("%s：HTTP %d", action, code)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s：/api/knob 卡住了（控制锁被锁了两次？）", action)
+		}
+		if !a.controlMu.TryLock() {
+			t.Fatalf("%s 之后控制锁没放开", action)
+		}
+		a.controlMu.Unlock()
 	}
 }

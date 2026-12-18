@@ -280,6 +280,9 @@ func (k *knob) jump(t knobTarget) string {
 		return "已跳到 " + label
 	}
 	shown, err := k.activate(app)
+	if err != nil {
+		logf("旋钮激活 %s 失败：%v", t.agent, err)
+	}
 	if !shown && link == "" {
 		if lerr := k.launch(app); lerr != nil {
 			logf("旋钮启动 %s 失败：%v", t.agent, lerr)
@@ -288,7 +291,6 @@ func (k *knob) jump(t knobTarget) string {
 		return "已打开 " + label
 	}
 	if err != nil {
-		logf("旋钮激活 %s 失败：%v", t.agent, err)
 		return fmt.Sprintf("已打开 %s，但没能切到前台：%v", label, err)
 	}
 	return "已跳到 " + label

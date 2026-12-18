@@ -189,7 +189,7 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 		}
 		// 刚把背光交还给键盘（含启动、重连、唤醒后第一次应用）：
 		// 背光还停在逐键推流模式（yogod 自己留下的）时，用备份把背光字段写回去；
-		// 然后退出推流一次，键盘回到自己配置里的灯效。之后就再不碰背光。
+		// 没有备份就退出推流一次，键盘回到自己配置里的灯效。之后就再不碰背光。
 		// 背光是用户自己的（官方 HUB 设的）就记下来，以后要还原就还原成它，
 		// 而不是更早的备份。
 		if m.KeysOwn && (previous == nil || !previous.KeysOwn) {
@@ -200,28 +200,62 @@ func (c *Controller) ApplyMode(ctx context.Context, m Mode) error {
 			// 「结束逐键推流」（cmd 47）会让固件切回它记住的推流前灯效 —— 即使现在根本
 			// 没在推流（真机实测：HUB 设的灯效 2 被切回 4）。所以只在背光确实停在推流
 			// 模式时才发；是用户自己的灯效就一个包都不发，只记下来作为以后还原的目标。
+			// 上一次还原没确认完时，读到的灯效可能是 cmd 47 切出来的，不能记成用户的。
 			if cfg.BLMode() == proto.BLModeStream {
-				restore := c.backlightRestore()
-				if len(restore) > 0 {
-					// patchConfig 改背光段前会先结束推流并等它生效，再写还原值
-					if _, err := c.patchConfig(ctx, restore); err != nil {
-						return err
-					}
-				} else if err := c.endKeySync(ctx); err != nil {
-					return err
-				}
-				// 只在恢复的这一次回读确认背光字段；没生效就不记成已应用，引擎稍后重试。
-				// 之后的日常对账仍然只看点阵。
-				if err := c.confirmBacklightRestored(ctx, restore); err != nil {
-					return err
-				}
-			} else {
+				c.blRestorePending = true
+			} else if !c.blRestorePending {
 				c.rememberOwnBacklight(BacklightOf(cfg))
 			}
+			if c.blRestorePending {
+				c.tryRestoreBacklight(ctx, cfg)
+			}
+		}
+		if !m.KeysOwn {
+			// 背光又归 yogod 管了：没完成的还原作废
+			c.blRestorePending = false
+			c.setRestoreNote("")
 		}
 		c.appliedMode = &m
 		return nil
 	})
+}
+
+// tryRestoreBacklight 把停在逐键推流的背光交还键盘，并回读确认。成败和点阵分开：
+// 失败时点阵照常（模式照样记成已应用），状态里说明原因，下次对账（Reconcile）再试。
+// cfg 是刚读到的配置。只在 blRestorePending 时调用。
+func (c *Controller) tryRestoreBacklight(ctx context.Context, cfg proto.Config) {
+	if err := c.restoreBacklight(ctx, cfg); err != nil {
+		debugf("背光还原没完成：%v", err)
+		c.setRestoreNote("背光还原没完成，稍后自动重试：" + err.Error())
+		return
+	}
+	c.blRestorePending = false
+	c.setRestoreNote("")
+}
+
+// restoreBacklight 有还原目标就写回目标，没有就结束推流；然后回读确认。
+// 背光已经离开推流模式（上一次的 cmd 47 生效了）就不再发 cmd 47，直接写还原值。
+func (c *Controller) restoreBacklight(ctx context.Context, cfg proto.Config) error {
+	restore := c.backlightRestore()
+	streaming := cfg.BLMode() == proto.BLModeStream
+	switch {
+	case len(restore) > 0:
+		// 背光段有变化且还在推流时，writePatch 会先结束推流并等它生效，再写还原值
+		if _, err := c.writePatch(ctx, restore, streaming); err != nil {
+			return err
+		}
+	case streaming:
+		if err := c.endKeySync(ctx); err != nil {
+			return err
+		}
+	}
+	return c.confirmBacklightRestored(ctx, restore)
+}
+
+func (c *Controller) setRestoreNote(s string) {
+	c.mu.Lock()
+	c.restoreNote = s
+	c.mu.Unlock()
 }
 
 // confirmBacklightRestored 回读配置，确认背光已经离开逐键推流模式；有还原目标时
@@ -336,8 +370,12 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			if cfg[off] != want {
 				c.appliedMode = nil
 				c.generation.Add(1)
-				break
+				return nil
 			}
+		}
+		// 上次背光还原没确认完：在对账时再试（日常对账本身只看点阵字段）
+		if c.blRestorePending && c.appliedMode.KeysOwn {
+			c.tryRestoreBacklight(ctx, cfg)
 		}
 		return nil
 	})
