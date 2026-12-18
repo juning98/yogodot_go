@@ -2,6 +2,7 @@
 #ifndef YOGOD_HID_DARWIN_H
 #define YOGOD_HID_DARWIN_H
 
+#include <pthread.h>
 #include <stdint.h>
 #include <IOKit/hid/IOHIDDevice.h>
 
@@ -19,20 +20,27 @@ int yogod_hid_enumerate(yogod_hid_info *out, int cap);
 
 typedef struct {
 	IOHIDDeviceRef dev;
-	CFRunLoopRef rl;
 	uint8_t *buf;
 	CFIndex buf_len;
 	uintptr_t handle;
-	volatile int stop;
+	// run loop 线程和调用 stop 的线程都会碰下面两个字段，一律在 mu 里读写
+	pthread_mutex_t mu;
+	CFRunLoopRef rl; // 挂好回调的那个 run loop（attach 之后才有）
+	int stop;
 } yogod_hid_link;
 
 // 打开注册表条目 entry_id 对应的设备。失败返回 NULL，*err 为 IOReturn 或负数。
 yogod_hid_link *yogod_hid_open(uint64_t entry_id, int in_len, uintptr_t handle, int *err);
-// 在调用线程的 run loop 上挂回调并跑到 stop。必须在一个锁住的 OS 线程里调用。
-void yogod_hid_run(yogod_hid_link *l);
-// 让 yogod_hid_run 返回。可以从任意线程调用。
+// 给已打开的设备建连接结构（yogod_hid_open 内部用；测试可以直接传桩设备）。
+yogod_hid_link *yogod_hid_link_new(IOHIDDeviceRef dev, int in_len, uintptr_t handle);
+// 在调用线程的 run loop 上挂好输入和移除回调并调度设备。返回后回调就能收到了。
+// 必须在一个锁住的 OS 线程里调用，之后在同一线程上调用 yogod_hid_loop。
+void yogod_hid_attach(yogod_hid_link *l);
+// 跑 run loop 直到 stop，然后摘掉回调、取消调度。
+void yogod_hid_loop(yogod_hid_link *l);
+// 让 yogod_hid_loop 返回。可以从任意线程、在任意时刻调用（attach 之前也行）。
 void yogod_hid_stop(yogod_hid_link *l);
-// yogod_hid_run 返回之后才可调用：关设备、释放内存。
+// yogod_hid_loop 返回之后才可调用：关设备、释放内存。
 void yogod_hid_free(yogod_hid_link *l);
 // 同步写一个输出报告。返回 IOReturn。
 int yogod_hid_set_report(yogod_hid_link *l, int report_id, const uint8_t *data, long len);
