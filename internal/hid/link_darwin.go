@@ -92,13 +92,18 @@ func Open(path string, rxLen, txLen int) (*Link, error) {
 	C.yogod_hid_product(l.c, &name[0], C.int(len(name)))
 	l.product = C.GoString(&name[0])
 
+	attached := make(chan struct{})
 	go func() {
 		// 回调投递到调度它的那个线程的 run loop，这个线程必须一直归它
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		defer close(l.loopDone)
-		C.yogod_hid_run(l.c)
+		C.yogod_hid_attach(l.c)
+		close(attached)
+		C.yogod_hid_loop(l.c)
 	}()
+	// 回调挂好、设备调度到 run loop 之后再返回：之后发出的请求，回包一定收得到
+	<-attached
 	return l, nil
 }
 

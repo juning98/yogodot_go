@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/wednesque/yogod/internal/proto"
 )
 
 // TestEnumerateSmoke 真的去枚举一次 IOHIDDevice。任何一台 Mac 都有内置键盘/触控板。
@@ -76,5 +78,64 @@ func TestReadTimeout(t *testing.T) {
 	}
 	if _, err := l.Read(context.Background(), time.Second); err != ErrClosed {
 		t.Fatalf("关闭后读应返回 ErrClosed，实际 %v", err)
+	}
+}
+
+// TestOpenCloseImmediately 反复「打开后立刻关闭」：Close 每次都要干净返回 ——
+// run loop 已经退出、连接已经释放，不能卡住。需要接着键盘/接收器。
+func TestOpenCloseImmediately(t *testing.T) {
+	v, err := VendorInterfaces()
+	if err != nil || len(v) == 0 {
+		t.Skip("没有键盘/接收器，跳过")
+	}
+	for i := 0; i < 50; i++ {
+		l, err := Open(v[0].Path, v[0].RxLen, v[0].TxLen)
+		if err != nil {
+			t.Fatalf("第 %d 次打开失败：%v", i+1, err)
+		}
+		start := time.Now()
+		if err := l.Close(); err != nil {
+			t.Fatalf("第 %d 次关闭失败：%v", i+1, err)
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Fatalf("第 %d 次关闭用了 %v（run loop 没及时退出）", i+1, d)
+		}
+	}
+}
+
+// TestOpenThenHandshakeReply 打开后马上发握手：Open 返回时回调已经挂好，
+// 回包不能丢。反复做几轮。需要接着键盘/接收器。
+func TestOpenThenHandshakeReply(t *testing.T) {
+	v, err := VendorInterfaces()
+	if err != nil || len(v) == 0 {
+		t.Skip("没有键盘/接收器，跳过")
+	}
+	for i := 0; i < 10; i++ {
+		l, err := Open(v[0].Path, v[0].RxLen, v[0].TxLen)
+		if err != nil {
+			t.Fatalf("第 %d 次打开失败：%v", i+1, err)
+		}
+		p := proto.New(proto.CmdHandshake, 0, nil)
+		p.Seq = byte(i + 1)
+		pkt, err := p.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Write(context.Background(), pkt[:]); err != nil {
+			l.Close()
+			t.Fatalf("第 %d 次写握手失败：%v", i+1, err)
+		}
+		got := false
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) && !got {
+			b, err := l.Read(context.Background(), 300*time.Millisecond)
+			if err == nil && len(b) > 6 && b[2] == byte(proto.CmdHandshake) && b[6] == byte(i+1) {
+				got = true
+			}
+		}
+		l.Close()
+		if !got {
+			t.Fatalf("第 %d 轮：打开后马上发的握手没收到回包", i+1)
+		}
 	}
 }

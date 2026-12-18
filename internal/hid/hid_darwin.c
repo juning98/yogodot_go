@@ -110,36 +110,62 @@ yogod_hid_link *yogod_hid_open(uint64_t entry_id, int in_len, uintptr_t handle, 
 	IOReturn r = IOHIDDeviceOpen(dev, kIOHIDOptionsTypeNone);
 	if (r != kIOReturnSuccess) { CFRelease(dev); *err = r; return NULL; }
 
+	return yogod_hid_link_new(dev, in_len, handle);
+}
+
+yogod_hid_link *yogod_hid_link_new(IOHIDDeviceRef dev, int in_len, uintptr_t handle) {
 	yogod_hid_link *l = calloc(1, sizeof(*l));
 	l->dev = dev;
 	l->buf_len = in_len > 0 ? in_len : 64;
 	l->buf = calloc(1, l->buf_len);
 	l->handle = handle;
+	pthread_mutex_init(&l->mu, NULL);
 	return l;
 }
 
-void yogod_hid_run(yogod_hid_link *l) {
-	l->rl = CFRunLoopGetCurrent();
-	CFRetain(l->rl);
+static int stopped(yogod_hid_link *l) {
+	pthread_mutex_lock(&l->mu);
+	int s = l->stop;
+	pthread_mutex_unlock(&l->mu);
+	return s;
+}
+
+void yogod_hid_attach(yogod_hid_link *l) {
+	CFRunLoopRef rl = CFRunLoopGetCurrent();
+	CFRetain(rl);
 	IOHIDDeviceRegisterInputReportCallback(l->dev, l->buf, l->buf_len, input_cb, (void *)l->handle);
 	IOHIDDeviceRegisterRemovalCallback(l->dev, removal_cb, (void *)l->handle);
-	IOHIDDeviceScheduleWithRunLoop(l->dev, l->rl, kCFRunLoopDefaultMode);
+	IOHIDDeviceScheduleWithRunLoop(l->dev, rl, kCFRunLoopDefaultMode);
+	// 挂好之后再公开 rl：stop 看到 rl 就能叫醒它
+	pthread_mutex_lock(&l->mu);
+	l->rl = rl;
+	pthread_mutex_unlock(&l->mu);
+}
+
+void yogod_hid_loop(yogod_hid_link *l) {
 	// 带超时地跑：stop 若在进入 run loop 之前就置位，CFRunLoopStop 会落空，
 	// 半秒一轮的检查保证不会永远卡住。
-	while (!l->stop) {
+	while (!stopped(l)) {
 		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
 	}
+	pthread_mutex_lock(&l->mu);
+	CFRunLoopRef rl = l->rl;
+	pthread_mutex_unlock(&l->mu);
 	IOHIDDeviceRegisterInputReportCallback(l->dev, l->buf, l->buf_len, NULL, NULL);
 	IOHIDDeviceRegisterRemovalCallback(l->dev, NULL, NULL);
-	IOHIDDeviceUnscheduleFromRunLoop(l->dev, l->rl, kCFRunLoopDefaultMode);
+	if (rl) IOHIDDeviceUnscheduleFromRunLoop(l->dev, rl, kCFRunLoopDefaultMode);
 }
 
 void yogod_hid_stop(yogod_hid_link *l) {
+	pthread_mutex_lock(&l->mu);
 	l->stop = 1;
 	CFRunLoopRef rl = l->rl;
+	if (rl) CFRetain(rl); // 出锁后还要用：持一份引用
+	pthread_mutex_unlock(&l->mu);
 	if (rl) {
 		CFRunLoopStop(rl);
 		CFRunLoopWakeUp(rl);
+		CFRelease(rl);
 	}
 }
 
@@ -148,6 +174,7 @@ void yogod_hid_free(yogod_hid_link *l) {
 	IOHIDDeviceClose(l->dev, kIOHIDOptionsTypeNone);
 	CFRelease(l->dev);
 	if (l->rl) CFRelease(l->rl);
+	pthread_mutex_destroy(&l->mu);
 	free(l->buf);
 	free(l);
 }
