@@ -4,7 +4,6 @@ package hid
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -27,12 +26,6 @@ const (
 	waitTimeout                  = 0x00000102
 	errorIOPending syscall.Errno = 997
 )
-
-// ErrTimeout 表示一次读写没能在超时内完成。
-var ErrTimeout = errors.New("hid: 操作超时")
-
-// ErrClosed 表示连接已经关了。
-var ErrClosed = errors.New("hid: 连接已关闭")
 
 // Link 是一条已打开的 HID 连接。
 //

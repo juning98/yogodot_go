@@ -273,7 +273,8 @@ const PortableMarker = "portable"
 // 两个位置：
 //   - 便携模式：exe 旁边已有 settings.json（老安装原地升级），
 //     或者放了 portable 标记文件（主动选择，先建标记再首跑）→ 数据跟 exe 走；
-//   - 否则 %LOCALAPPDATA%\yogod —— zip 解到下载目录双击就跑的话,
+//   - 否则 %LOCALAPPDATA%\yogod（macOS 是 ~/Library/Application Support/yogod）——
+//     zip 解到下载目录双击就跑的话,
 //     不该把 settings.json / yogod.log 撒进下载目录里。
 func DefaultDir() string {
 	exe, err := os.Executable()
@@ -287,8 +288,13 @@ func DefaultDir() string {
 	}
 	base := os.Getenv("LOCALAPPDATA")
 	if base == "" {
-		home, _ := os.UserHomeDir()
-		base = home
+		// macOS：~/Library/Application Support；其余类 Unix：~/.config
+		if d, err := os.UserConfigDir(); err == nil {
+			base = d
+		} else {
+			home, _ := os.UserHomeDir()
+			base = home
+		}
 	}
 	dir := filepath.Join(base, "yogod")
 	_ = os.MkdirAll(dir, 0o755)
