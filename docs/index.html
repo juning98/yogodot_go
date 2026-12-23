@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>yogod —— ATK YOGO 75 PRO 点阵屏 / 背光控制</title>
-<meta name="description" content="ATK YOGO 75 PRO 的第三方控制台：48 张像素图案、28 套主题、Coding 伴侣把 AI 工具状态摆上键盘。Windows 单文件，解压即用。">
+<meta name="description" content="ATK YOGO 75 PRO 的第三方控制台：48 张像素图案、28 套主题、Coding 伴侣把 AI 工具状态摆上键盘。支持 Windows 和 macOS，点阵与背光独立控制。">
 <link rel="icon" href="img/favicon.ico">
 <script>
 // 主题记忆要在第一帧渲染前落上，否则白天用户会先闪一帧黑夜。
@@ -177,12 +177,13 @@ footer .sp{flex:1}
     <h1>键盘右上角那块小屏<br><em>拿来显示点有用的</em></h1>
     <p class="sub">yogod 是 ATK YOGO 75 PRO 的第三方控制台：像素图案、成套主题、
       番茄钟之外，还能让 AI 编程工具把「正在干活 / 等你点头」直接亮在键盘上。
-      绿色单文件，不碰固件，也不需要官方驱动。</p>
+      支持 Windows 和 macOS，不刷固件，也不需要官方驱动。</p>
     <div class="cta">
-      <a class="btn pri" href="https://github.com/juning98/yogodot_go/releases/latest"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2v7.6m0 0L4.9 6.6M8 9.8l3.1-3.2M2.6 12.4v1a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1"/></svg>下载 Windows 版</a>
+      <a class="btn pri" href="https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-windows-amd64.zip"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2v7.6m0 0L4.9 6.6M8 9.8l3.1-3.2M2.6 12.4v1a1 1 0 0 0 1 1h8.8a1 1 0 0 0 1-1v-1"/></svg>下载 Windows 版</a>
+      <a class="btn" href="https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-macos-universal.zip">下载 macOS 版</a>
       <a class="btn" href="https://github.com/juning98/yogodot_go">源码与文档</a>
     </div>
-    <p class="sub"><a href="https://github.com/juning98/yogodot_go/releases/tag/v1.1.0">v1.1.0 · 流光自如</a> — 更流畅的动画，更独立的灯光。</p>
+    <p class="sub"><a href="https://github.com/juning98/yogodot_go/releases/tag/v1.2.0">v1.2.0 · Windows 与 macOS</a> · 保留 HUB 背光，用点阵看进度，用旋钮选会话。</p>
     <figure>
       <img class="shot" src="img/console-theme.png" alt="yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊">
       <figcaption>控制台 · 主题页 —— 预览是 SSE 推送的真实设备帧，所见即设备所收</figcaption>
@@ -192,7 +193,7 @@ footer .sp{flex:1}
   <!-- 功能 -->
   <section id="features">
     <h2>一把键盘的全部玩法</h2>
-    <p class="lead">单个 exe 内嵌控制台和图标，解压即用，全程离线。</p>
+    <p class="lead">程序内嵌控制台和图标，日常灯控全程离线。</p>
     <div class="grid">
       <div class="card"><b>28 套主题 / 48 张图案</b><p>皮卡丘、吃豆人、哆啦A梦、初音、EVA、我的世界、DeepSeek 鲸、太空侵略者、橡皮鸭、蘑菇…… 逐键配色与 6×6 点阵成套切换，颜色按这把键盘的灯珠校过，不会发白。方向键 ← → 快速试穿。</p></div>
       <div class="card"><b>Coding 伴侣</b><p>AI 编程工具的任务状态直接上点阵屏：形状认工具、颜色认状态、节奏认进展。任何客户端接进来就有完整灯语。</p></div>
@@ -210,7 +211,7 @@ footer .sp{flex:1}
   <!-- Coding 伴侣 -->
   <section id="companion">
     <h2>Coding 伴侣</h2>
-    <p class="lead">点阵屏用形状报状态，键盘背光保持当前主题不动。内置 Claude Code / Codex / OpenCode 三张脸，其余工具共用一颗宝石兜底。</p>
+    <p class="lead">点阵屏用形状报状态，键盘背光保持当前主题不动。可以为每个工具绑定形象，包括 Claude 小人和 DeepSeek 鲸。映射旋钮后，左右转动选择会话，按下发起跳转。</p>
     <table class="sig">
       <tr><th>状态</th><th>颜色</th><th>动效</th></tr>
       <tr><td>执行中</td><td><span class="dot" style="background:#005AFF"></span>蓝</td><td>一道流光扫过形状，各家扫法不同</td></tr>
@@ -243,22 +244,21 @@ footer .sp{flex:1}
   <!-- 安装 -->
   <section id="install">
     <h2>装上只要三步</h2>
-    <p class="lead">只要一台 Windows 10/11 电脑；键盘走 2.4G 接收器或数据线。
-      蓝牙档位不行 —— 那种模式下键盘不开放灯控通道，固件如此，谁都一样。</p>
+    <p class="lead">支持 Windows 10 / 11 x64，以及 macOS 13 以上的 Apple Silicon 和 Intel Mac。请使用数据线或 2.4G 接收器，蓝牙模式不开放灯控通道。</p>
     <ol class="steps">
-      <li><b>下载并解压</b><p>从 <a href="https://github.com/juning98/yogodot_go/releases/latest">Releases</a> 拿 <code class="k">yogod-v*-windows-amd64.zip</code>（约 3 MB），解到任意文件夹。</p></li>
-      <li><b>双击 yogod.exe</b><p>它会常驻右下角托盘并自动打开控制台。首次运行多半被 SmartScreen 拦一下（没买签名证书的正常反应）：「更多信息」→「仍要运行」，只问这一次。</p></li>
-      <li><b>点一套主题</b><p>「主题」页里看顺眼的点下去，键盘立刻换装。开机自启在托盘右键里勾。</p></li>
+      <li><b>下载并解压</b><p>选择 <a href="https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-windows-amd64.zip">Windows 版</a> 或 <a href="https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-macos-universal.zip">macOS 通用版</a>。升级前请先退出旧程序并保留原数据目录。</p></li>
+      <li><b>启动 yogod</b><p>Windows 双击 yogod.exe，Mac 将 yogod.app 移到「应用程序」后打开。Windows 版未签名，Mac 版为本地签名，尚未公证。校验值见<a href="https://github.com/juning98/yogodot_go/releases/tag/v1.2.0">发布页</a>。</p></li>
+      <li><b>选一套灯光</b><p>在控制台选主题，或只控制点阵屏。开机自启可在 Windows 托盘或 Mac 菜单栏设置。</p></li>
     </ol>
   </section>
 
   <!-- FAQ -->
   <section id="faq">
     <h2>常见问题</h2>
-    <details open><summary>会不会弄坏键盘？</summary><p>不会。这个工具只做两件事：往键盘实时推画面、切换背光模式时写一次配置 —— 和官方驱动发给键盘的是同一类指令。固件一个字节都不会动，按键映射也完全不碰。想彻底还原，官方 ATK HUB 里有「恢复出厂」。</p></details>
+    <details open><summary>会改动哪些设置？</summary><p>yogod 会推送画面和调整灯效配置，不刷写固件。只控点阵时保留实读背光。建议保留原配置备份，不要用恢复出厂来排查灯光问题。</p></details>
     <details><summary>要联网吗？</summary><p>不需要。从控制台到 hook 再到帧引擎，所有通信都发生在 127.0.0.1 上，没有任何一个外网请求。</p></details>
     <details><summary>关掉软件会怎样？</summary><p>画面是推过去的，不是烧进去的：退出后键盘保持最后一帧，等它自己睡过去就回到出厂显示；下次启动软件会重新接管，不用手动补。</p></details>
-    <details><summary>跟 ATK HUB 冲突吗？</summary><p>二选一。两边同时写同一把键盘，画面会互相覆盖、谁也显示不稳。yogod 被抢走后其实能自己夺回来，但日常还是建议只留一个。</p></details>
+    <details><summary>跟 ATK HUB 冲突吗？</summary><p>检测到其他程序读写配置后，yogod 会暂停发送，最后一次活动约 10 秒后再恢复。建议改完灯效后关闭 HUB 设备页，避免两边同时写入。</p></details>
     <details><summary>键盘完全没反应了？</summary><p>先排查最普遍的三个原因：键盘没电、电源没开、档位停在蓝牙。插上线打字，能打说明键盘本身没事，切回 2.4G 档即可。还不行就去 README 的「键盘不动时先看这两个数」。</p></details>
     <details><summary>和 Python 原项目 yogodot 什么关系？</summary><p>Go 重写版：把原项目藏在 Chrome 窗口里的 JS 动画引擎搬进进程内，goroutine 帧泵直接驱动键盘。主题、图案、调色、动画曲线全部与原 JS 逐字节对拍。零第三方依赖，不需要 Python 和 Chrome。</p></details>
   </section>
@@ -269,6 +269,7 @@ footer .sp{flex:1}
   <div class="wrap">
     <span>MIT License</span>
     <span>·</span>
+    <span>感谢 <a href="https://github.com/yinengy">@yinengy</a> 贡献 macOS、点阵和旋钮支持</span>
     <span>致谢 Python 原项目 <a href="https://github.com/Wednesque/yogodot">yogodot</a></span>
     <span class="sp"></span>
     <span>与 ATK、Anthropic 无关 · 像素图角色版权归各自所有者</span>

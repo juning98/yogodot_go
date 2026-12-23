@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>yogod</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='3' height='3' fill='%23444'/%3E%3Crect x='7' y='7' width='3' height='3' fill='%23E0A93E'/%3E%3Crect x='12' y='12' width='3' height='3' fill='%23444'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.5' fill='%2314120F'/%3E%3Cg fill='%23746B5C'%3E%3Cpath d='M1.5 1.5h3.5V5H1.5zM6.25 1.5h3.5V5h-3.5zM11 1.5h3.5V5H11zM1.5 6.25H5v3.5H1.5zM11 6.25h3.5v3.5H11zM1.5 11H5v3.5H1.5zM6.25 11h3.5v3.5h-3.5zM11 11h3.5v3.5H11z'/%3E%3C/g%3E%3Crect x='6.25' y='6.25' width='3.5' height='3.5' fill='%23E0A93E'/%3E%3C/svg%3E">
 <style>
 /* 设计观点:界面是无色的,颜色只属于灯光。
    页面不参与出帧 —— 帧全由引擎算好经 SSE 推来,这里只染色。 */
@@ -728,16 +728,25 @@ function renderState(s){
   // 顶栏设备状态(字段名与服务端 JSON 小驼峰一一对应)
   const awake=s.device.connected&&s.device.awake;
   $("ledDot").className="led"+(awake?"":" off");
-  $("stConn").textContent=s.device.connected?(s.device.awake?"已连接":"未应答"):"未连接";
+  $("stConn").textContent=!s.device.connected?"未连接":s.device.shared?"HUB 占用":awake?"已连接":"未应答";
   $("stProd").textContent=(s.device.product||"").replace(" Dongle","");
-  $("stWired").textContent=s.device.wired?"数据线":"2.4G";
+  $("stWired").textContent=s.device.connected?(s.device.wired?"数据线":"2.4G"):"";
   if(s.device.power){
     $("stBatt").textContent=s.device.power.percent+"%"+(s.device.power.charging?" 充电中":"");
     $("dvBatt").textContent=s.device.power.percent+"%"+(s.device.power.charging?" · 充电中":"");
+  }else{
+    $("stBatt").textContent="";
+    $("dvBatt").textContent="—";
   }
   $("dvProd").textContent=s.device.product||"—";
   $("dvLink").textContent=s.device.connected?(s.device.wired?"数据线":"2.4G 接收器"):"未连接";
-  $("dvOutput").textContent=s.output?.error?"应用失败："+s.output.error:(s.output?.pending?"等待设备应用":"已应用");
+  $("dvOutput").textContent=!s.device.connected?"设备已断开":
+    s.device.shared?"HUB 占用，已暂停发送":
+    !awake?"键盘未应答":
+    s.output?.error?"应用失败："+s.output.error:
+    s.device.linkError?"链路异常："+s.device.linkError:
+    s.output?.pending?"等待设备应用":
+    s.device.restoreNote?"点阵已应用，"+s.device.restoreNote:"已应用";
   if(s.settings)renderSettings(s.settings);
   // 主题与场景
   $("mTheme").textContent=s.themeName||"—";

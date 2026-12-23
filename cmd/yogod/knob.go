@@ -38,7 +38,10 @@ type knob struct {
 	sel   atomic.Value // string：选中项的 id（见 knobTarget）
 	selAt atomic.Int64 // 最近一次转动的时间（UnixNano）；超过 knobFocus 选中就失效
 
-	last atomic.Pointer[knobNote] // 最近一次旋钮动作的结果，控制台显示（实体旋钮也看得到）
+	serial      uint64 // 仅由 controlMu 保护，较旧的跳转结果不得覆盖后来的转动
+	jumping     atomic.Bool
+	jumpTimeout time.Duration
+	last        atomic.Pointer[knobNote] // 最近一次旋钮动作的结果，控制台显示（实体旋钮也看得到）
 }
 
 // knobNote 是一次旋钮动作的结果。
@@ -242,7 +245,7 @@ func (k *knob) selected() string {
 
 // selectedSession 返回选中的会话 key（页面高亮会话行用）；选中的是 Agent 时为空。
 func (k *knob) selectedSession() string {
-	return strings.TrimPrefix(k.selected(), "s:")
+	return strings.TrimPrefix(k.activeSelection(), "s:")
 }
 
 func targetLabel(t knobTarget) string {
@@ -252,8 +255,7 @@ func targetLabel(t knobTarget) string {
 	return t.agent
 }
 
-// 各 Agent 的桌面应用。Windows 上按进程名找窗口；Codex 桌面版在 macOS 上就叫 ChatGPT
-// （bundle id 是 com.openai.codex），所以 Windows 上两个进程名都认。
+// Codex 在部分 Windows 安装中由 ChatGPT.exe 承载，还需在系统层核对应用身份。
 var (
 	claudeApp = sys.App{BundleID: "com.anthropic.claudefordesktop", Exes: []string{"claude.exe"}, Launch: "claude://"}
 	codexApp  = sys.App{BundleID: "com.openai.codex", Exes: []string{"codex.exe", "chatgpt.exe"}, Launch: "codex://"}
@@ -265,6 +267,13 @@ var (
 // 只有 Agent、没有链接且应用没开窗口时启动它。不持有任何锁调用（见 handle）。
 // 返回给用户看的结果，没切到前台也如实说。
 func (k *knob) jump(t knobTarget) string {
+	return k.jumpWhile(t, func() bool { return true })
+}
+
+func (k *knob) jumpWhile(t knobTarget, current func() bool) string {
+	if !current() {
+		return "选择已更新，已取消跳转"
+	}
 	label := targetLabel(t)
 	link, app := jumpPlan(t)
 	if link == "" && !app.Known() {
@@ -272,28 +281,32 @@ func (k *knob) jump(t knobTarget) string {
 	}
 	if link != "" {
 		if err := k.openLink(link); err != nil {
-			logf("旋钮跳转失败 %s：%v", link, err)
+			logf("旋钮跳转失败 %s：%v", t.agent, err)
 			return "跳转失败：" + err.Error()
 		}
 	}
-	if !app.Known() {
-		return "已跳到 " + label
+	if !app.Known() || !current() {
+		return "已发起链接，尚未确认前台：" + label
 	}
 	shown, err := k.activate(app)
 	if err != nil {
 		logf("旋钮激活 %s 失败：%v", t.agent, err)
+		return fmt.Sprintf("%s 没能切到前台：%v", label, err)
 	}
-	if !shown && link == "" {
+	if !shown && link == "" && current() {
 		if lerr := k.launch(app); lerr != nil {
 			logf("旋钮启动 %s 失败：%v", t.agent, lerr)
 			return "跳转失败：" + lerr.Error()
 		}
-		return "已打开 " + label
+		return "已打开启动链接，尚未确认前台：" + label
 	}
-	if err != nil {
-		return fmt.Sprintf("已打开 %s，但没能切到前台：%v", label, err)
+	if !shown {
+		return "已发起链接，尚未确认前台：" + label
 	}
-	return "已跳到 " + label
+	if link != "" {
+		return "已跳到 " + t.agent + " 窗口，已发起会话链接"
+	}
+	return "已跳到 " + label + " 窗口"
 }
 
 // jumpPlan 返回打开这一项要用的深链接和应用（都可能为空）。

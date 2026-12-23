@@ -22,6 +22,11 @@ type fakeLink struct {
 	staging      *proto.Config
 	// noEndLEDReply 让「结束逐键推流」（cmd 47）没有回包。
 	noEndLEDReply bool
+	afterPacket   func(proto.Packet)
+	failChunk     *uint16
+	delayReads    int
+	delayed       *proto.Config
+	commits       []proto.Config
 }
 
 // fakeEndKeySync 模拟固件收到 cmd 47：背光停在逐键推流时切回推流前的灯效（真机实测）。
@@ -42,6 +47,9 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 	var reply []byte
 	switch p.Cmd {
 	case proto.CmdWriteConfig:
+		if f.failChunk != nil && *f.failChunk == p.Offset {
+			return errors.New("injected write failure")
+		}
 		if !f.ignoreWrites {
 			if f.staging == nil {
 				cfg := f.cfg
@@ -50,11 +58,23 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 			end := int(p.Offset) + int(p.Length)
 			copy(f.staging[p.Offset:end], p.Data[:p.Length])
 			if end == proto.ConfigLen {
-				f.cfg = *f.staging
+				f.commits = append(f.commits, *f.staging)
+				if f.delayReads > 0 {
+					f.delayed = f.staging
+				} else {
+					f.cfg = *f.staging
+				}
 				f.staging = nil
 			}
 		}
 	case proto.CmdReadConfig:
+		if p.Offset == 0 && f.delayed != nil {
+			if f.delayReads == 0 {
+				f.cfg, f.delayed = *f.delayed, nil
+			} else {
+				f.delayReads--
+			}
+		}
 		reply = append([]byte{}, f.cfg[p.Offset:int(p.Offset)+int(p.Length)]...)
 	case proto.CmdPowerInfo:
 		reply = []byte{80, 0}
@@ -65,6 +85,9 @@ func (f *fakeLink) Write(ctx context.Context, raw []byte) error {
 		if !f.noEndLEDReply {
 			reply = []byte{0}
 		}
+	}
+	if f.afterPacket != nil {
+		f.afterPacket(p)
 	}
 	if reply != nil {
 		f.c.mu.Lock()
@@ -82,7 +105,7 @@ func fakeController(t *testing.T) (*Controller, *fakeLink) {
 	t.Helper()
 	done := make(chan struct{})
 	close(done)
-	c := &Controller{pending: map[byte]pendingReq{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
+	c := &Controller{awake: true, pending: map[byte]pendingReq{}, stopRead: make(chan struct{}), readDone: done, lastHand: time.Now()}
 	f := &fakeLink{c: c}
 	seedRealisticConfig(&f.cfg)
 	c.link = f
@@ -255,8 +278,14 @@ func TestFirmwareOutputSwitchKeepsConfiguration(t *testing.T) {
 	if err := c.ApplyMode(ctx, mode); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.packets) != KeysPacketCount+1 || f.packets[KeysPacketCount].Cmd != proto.CmdEndSyncLED {
-		t.Fatal("firmware restore should only release key stream")
+	// 已经恢复正确时，唯一的控制操作仍然是 47，另有一次只读确认。
+	if len(f.packets) != KeysPacketCount+1+len(proto.ConfigChunks) || f.packets[KeysPacketCount].Cmd != proto.CmdEndSyncLED {
+		t.Fatal("expected a single black frame, release and readback")
+	}
+	for i, p := range f.packets[KeysPacketCount+1:] {
+		if p.Cmd != proto.CmdReadConfig || p.Offset != proto.ConfigChunks[i].Offset {
+			t.Fatalf("unexpected firmware reconfiguration: %+v", p)
+		}
 	}
 	for _, p := range f.packets[:KeysPacketCount] {
 		if p.Cmd != proto.CmdSyncLED || p.Data != [proto.PayloadLen]byte{} {
@@ -410,7 +439,7 @@ func TestRepliesMustMatchAndForeignTrafficPausesSending(t *testing.T) {
 	c, _ := fakeController(t)
 	ch := make(chan []byte, 1)
 	c.mu.Lock()
-	c.pending[7] = pendingReq{ch: ch, cmd: proto.CmdReadConfig, off: 0}
+	c.pending[7] = pendingReq{ch: ch, cmd: proto.CmdReadConfig, off: 0, length: 24}
 	c.mu.Unlock()
 
 	// HUB 读的是 offset 24，序号碰巧也是 7

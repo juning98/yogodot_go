@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 )
 
-// yogoICO 是嵌进二进制的托盘图标（原版的 yogo.ico）。
-// 嵌入式之后,新机器上第一次跑也有 logo,不用手动往数据目录放文件。
+// 托盘、菜单栏和官网复用控制台的九宫格标记。
 //
+//go:generate go run assets/generate.go
 //go:embed assets/yogo.ico
 var yogoICO []byte
 

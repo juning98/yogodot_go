@@ -23,12 +23,14 @@ func (a App) Known() bool { return a.BundleID != "" || len(a.Exes) > 0 || a.Laun
 
 // appWindow 是枚举到的一个顶层窗口（Windows）。挑选逻辑放在这里，任何平台上都能测。
 type appWindow struct {
-	handle  uintptr
-	exe     string // 进程映像的完整路径或文件名
-	visible bool
-	owned   bool // 有所有者窗口：对话框、浮层之类
-	tool    bool // WS_EX_TOOLWINDOW：不进任务栏的辅助窗口
-	titled  bool
+	handle     uintptr
+	exe        string // 进程映像的完整路径或文件名
+	visible    bool
+	owned      bool // 有所有者窗口：对话框、浮层之类
+	tool       bool // WS_EX_TOOLWINDOW：不进任务栏的辅助窗口
+	titled     bool
+	codexTitle bool // 只记录应用标题匹配结果，不保存窗口正文
+	pid        uint32
 }
 
 // pickAppWindow 按 Z 序（EnumWindows 的顺序，最上面的在前）挑应用的主窗口：
@@ -62,4 +64,26 @@ func matchExe(path string, exes []string) bool {
 		}
 	}
 	return false
+}
+
+// pickActivationWindow 先做应用归属校验，再按 Z 序挑主窗口。
+// ChatGPT.exe 既可能是独立聊天应用，也可能是 Codex 的宿主。
+func pickActivationWindow(ws []appWindow, app App) appWindow {
+	var candidates []appWindow
+	for _, w := range ws {
+		if app.BundleID == "com.openai.codex" && matchExe(w.exe, []string{"chatgpt.exe"}) {
+			path := strings.ToLower(strings.ReplaceAll(w.exe, "\\", "/"))
+			if !w.codexTitle || !strings.Contains(path, "/windowsapps/openai.codex_") || !strings.HasSuffix(path, "__2p2nqsd0c76g0/app/chatgpt.exe") {
+				continue
+			}
+		}
+		candidates = append(candidates, w)
+	}
+	h := pickAppWindow(candidates, app.Exes)
+	for _, w := range candidates {
+		if h != 0 && w.handle == h {
+			return w
+		}
+	}
+	return appWindow{}
 }

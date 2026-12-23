@@ -4,34 +4,31 @@
 成套变色，Coding 伴侣还会把 AI 工具的工作状态实时摆上键盘。绿色单文件，解压即用，
 不碰固件，也用不着官方驱动。
 
-**Windows 免安装 · macOS 源码构建 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
+**Windows 免安装 · macOS 通用应用 · 免费开源** · [官网](https://juning98.github.io/yogodot_go/) ·
 Python 原项目：[yogodot](https://github.com/Wednesque/yogodot)
 
 ![yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊](docs/img/console-theme.png)
 
-> **v1.1.0 · 流光自如** — 动画与设备通信解耦，点阵、背光独立开关，输出与亮度界面升级。
-> [查看完整更新与实测结果](https://github.com/juning98/yogodot_go/releases/tag/v1.1.0)
+> **[v1.2.0 · Windows 与 macOS，点阵独立控制](https://github.com/juning98/yogodot_go/releases/tag/v1.2.0)**
+> 保留 HUB 背光的同时让点阵显示编程进度，旋转旋钮就能选择会话。
+> 感谢 [@yinengy](https://github.com/yinengy) 贡献 [macOS 支持](https://github.com/juning98/yogodot_go/pull/1)和[点阵独立控制、旋钮与伴侣形象绑定](https://github.com/juning98/yogodot_go/pull/2)。
 
 ## 下载
 
-**[下载最新版 yogod（windows-amd64.zip，约 3 MB）](https://github.com/juning98/yogodot_go/releases/latest)**
+| 系统 | 下载 v1.2.0 | 启动方式 |
+|---|---|---|
+| Windows 10 / 11 x64 | [Windows 免安装版](https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-windows-amd64.zip) | 解压后双击 `yogod.exe` |
+| macOS 13 及以上，Apple Silicon / Intel | [macOS 通用版](https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-macos-universal.zip) | 将解压出的 `yogod.app` 移到「应用程序」并打开 |
 
-| 条件 | 说明 |
-|---|---|
-| **需要** Windows 10 / 11 | 不用装 Go、Python 或任何运行时 |
-| **需要** 键盘用 2.4G 接收器或数据线连接 | |
-| **不支持** 蓝牙连接 | 蓝牙模式下键盘的灯控通道不开放，这是固件决定的，任何第三方软件都一样 |
+使用数据线或 2.4G 接收器连接 YOGO 75 PRO。蓝牙模式不开放灯控通道。
+启动后程序常驻 Windows 托盘或 macOS 菜单栏，自动打开[本地控制台](http://127.0.0.1:25264)。
+在「主题」页按 ← → 可以切换预览。要保留键盘自己的灯效，请在「键盘」页打开「只控制点阵屏」。
 
-1. 下载 zip，解压到任意文件夹（免安装，单个 exe 内嵌控制台和图标）
-2. 双击 `yogod.exe` —— 常驻右下角托盘，自动打开控制台（http://127.0.0.1:25264）
-3. 在「主题」页点一套喜欢的，键盘立刻换装；方向键 ← → 可以快速试穿
+Windows 程序未签名，Mac 应用为本地签名且未经 Apple 公证，首次运行可能出现系统提示。
+[发布页](https://github.com/juning98/yogodot_go/releases/latest)提供 SHA-256 校验文件。升级前先退出旧程序，保留原数据目录及备份。
 
-**首次运行大概率会触发 SmartScreen**（蓝色「Windows 已保护你的电脑」弹窗）：
-exe 没有代码签名证书就会这样，并非报毒。展开「更多信息」选「仍要运行」即可，
-只会问这一次。
-
-想开机自启：托盘图标右键里勾上即可。数据在 `%LOCALAPPDATA%\yogod`；
-想**便携模式**（配置跟着 exe 走）：在 exe 旁边放一个名为 `portable` 的空文件。
+自启选项在托盘或菜单栏菜单中。Windows 数据位于 `%LOCALAPPDATA%\yogod`，macOS 数据位于
+`~/Library/Application Support/yogod`。Windows 便携模式请在 exe 旁放一个名为 `portable` 的空文件。
 
 ## 能做什么
 
@@ -99,10 +96,12 @@ HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt
   `claude://code/continue?session=<会话 id>`，Codex 桌面版用 `codex://threads/<线程 id>`；
   只选了 Agent（yogod 还没收到它的会话）就打开它最近的会话（Claude）或应用本身（Codex）；
   没选就跳最该处理的那个。发完链接再把应用窗口切到前台：macOS 上窗口在别的桌面也会切过去；
-  Windows 上按进程名（`claude.exe`；Codex 认 `codex.exe` 和 `chatgpt.exe`）找主窗口，
-  最小化的先还原
+  Windows 上优先识别 `claude.exe`、`codex.exe` 的主窗口，最小化的先还原。
+  对由 `ChatGPT.exe` 承载的 Codex，还会核对安装包和窗口标题。
+  控制台会区分已发起链接、已确认窗口切换和跳转失败。窗口切换成功也无法证明应用已经打开指定会话。
 
-热键用系统的全局热键接口注册，只认这三个键，不需要「输入监控」或「辅助功能」授权；
+托盘模式会尝试同时注册两套共六个全局热键。即使未配置旋钮，注册成功的键也不会再传给前台程序。
+冲突的具体键名会记入日志，其他键仍可用。Windows 使用 `serve -no-tray` 可跳过热键注册。
 控制台「Coding 伴侣」页底部的三个按钮、`POST /api/knob` 效果相同。
 Codex 要发授权事件，hook 里需要挂上 `PermissionRequest`。
 
@@ -122,11 +121,14 @@ Codex 要发授权事件，hook 里需要挂上 `PermissionRequest`。
 「键盘」页的关键选择：
 
 - **只控制点阵屏**：打开后 yogod 只管点阵屏，背光、宏和按键全按官方 HUB 里的设置走 ——
-  不写背光配置、不推背光帧，番茄钟、锁屏、离开、低电量也不碰背光。菜单栏菜单里也有这一项。
+  不推背光帧，番茄钟、锁屏、离开、低电量也不接管背光。固件要求整包提交，
+  改点阵时会按最新回读原样保留背光和其他字段。菜单栏菜单里也有这一项。
   进入这个模式时看到的背光（HUB 设的）会存成 `backlight.own`；以后背光如果停在 yogod
   留下的逐键推流模式，就把它写回去（没有时用第一次启动备份的 `config.bak`）。
-  背光不在推流时 yogod 一个背光包都不发 —— 连「结束逐键推流」也不发：固件收到它会切回
-  推流前记住的旧灯效。
+  仅在实读确认仍处于逐键推流时才发送结束命令。恢复过程中使用 `backlight.pending` 标记中断，
+  以免重启后把固件临时值记为用户设置。若无法确认灯效来源，保留设备现值并在系统页提示。
+  看到其他程序读写配置后暂停发送，最后一次活动结束 10 秒后恢复。
+  兼容调试接口 `POST /kb/config` 仍允许显式修改指定字节，包括背光。请勿用它盲写旧快照。
 - **背光来源**：主题配色（逐键推流，和点阵成套）或原厂灯效（固件驱动，零推帧）。
 - **动态 / 静态**：静态 = 点阵和背光都定格，最省电。
 
@@ -162,12 +164,11 @@ Codex 要发授权事件，hook 里需要挂上 `PermissionRequest`。
 线连着也不亮？翻到下面「键盘不动时先看这两个数」。
 
 **怎么卸载？**
-托盘图标右键 → 关掉开机自启 → 退出，然后删掉 exe 所在文件夹和 `%LOCALAPPDATA%\yogod`。
+在托盘或菜单栏中关掉开机自启，退出后移除程序。数据目录中有偏好和键盘备份，建议单独保留。
 
 ## 已知限制
 
-- Windows 有现成的 exe；macOS 需要从源码构建（见下方「构建 → macOS」）。手边只有 YOGO 75 PRO 可测 —— 同厂其他带像素屏的型号协议理论上相近，
-  试成了欢迎来 issue 里报个喜
+- 目前实体键盘验证集中在 YOGO 75 PRO。macOS 通用包有双架构构建及启动检查，本轮未做 Mac 外接键盘验收。
 - 蓝牙模式不可控（固件不开放灯控通道）
 - 画面靠实时推流维持，软件需要常驻；锁屏和离开会自动熄灯，不用担心耗电
 
@@ -267,6 +268,8 @@ shell32。不需要 cgo、hidapi、WebView2。编译产物约 7 MB 单文件（�
 
 ### macOS
 
+在安装了 Xcode 命令行工具的 Mac 上运行 `bash build-macos.sh`，生成包含 Apple Silicon 和 Intel 两种架构的本地签名应用。单独构建命令行程序可用下列命令。
+
 ```bash
 go build -trimpath -ldflags="-s -w" -o yogod ./cmd/yogod   # 需要 Xcode 命令行工具（cgo）
 ./yogod serve
@@ -318,6 +321,7 @@ go test ./... -skip "TestLive|TestReadTimeout"
 - **`internal/api` 盯"沉默降级"**：`TestConsoleFieldContract` 把页面读的字段和
   服务端真发的 JSON 绑在一起，改任一边都会红。
 - **`internal/hid` / `internal/device` 有真机集成测试**：上面的离线命令跳过它们。单独验收设备时先退出常驻程序，再显式运行真机测试。
+- Windows 的 `TestLiveKnobRegistration` 会短暂注册全局热键。页面回归可执行 `node internal/api/testdata/console_state.mjs "Chrome 或 Edge 的可执行文件路径"`，使用独立的临时浏览器目录。
 - 伴侣有状态机测试（心跳/叩门/绽放的节奏曲线）和"不许泄漏正文"测试。
 
 ## 两条关键设计

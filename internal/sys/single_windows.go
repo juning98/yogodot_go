@@ -70,12 +70,13 @@ func OpenBrowser(url string) error {
 	if err != nil {
 		return err
 	}
-	// 打开的可能是深链接（claude://、codex://）：把切前台的权限让给被拉起的应用
-	allowForegroundHandoff()
-	r, _, callErr := procShellExecuteW.Call(0,
+	r, _, _ := procShellExecuteW.Call(0,
 		uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(u)), 0, 0, 1 /* SW_SHOWNORMAL */)
 	if r <= 32 {
-		return fmt.Errorf("sys: ShellExecute 失败: %w", callErr)
+		if r == 31 {
+			return fmt.Errorf("sys: 未注册此链接的协议处理程序")
+		}
+		return fmt.Errorf("sys: ShellExecute 失败（代码 %d）", r)
 	}
 	return nil
 }

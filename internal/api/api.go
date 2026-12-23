@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,16 +24,29 @@ import (
 	"github.com/wednesque/yogod/internal/agent"
 	"github.com/wednesque/yogod/internal/device"
 	"github.com/wednesque/yogod/internal/engine"
+	"github.com/wednesque/yogod/internal/frame"
+	"github.com/wednesque/yogod/internal/proto"
 	"github.com/wednesque/yogod/internal/store"
 	"github.com/wednesque/yogod/internal/theme"
 )
+
+// Keyboard 是状态和旧版调试接口使用的设备操作。
+type Keyboard interface {
+	Status() device.Status
+	Awake() bool
+	Power(context.Context, bool) (*device.Power, error)
+	ReadConfig(context.Context) (proto.Config, error)
+	PatchConfig(context.Context, proto.Patch) (proto.Config, error)
+	SendMatrix(context.Context, frame.Matrix) error
+	SendKeys(context.Context, frame.Keys) error
+}
 
 // Deps 是 API 需要的全部依赖，由 main 装配。
 type Deps struct {
 	// Control 与托盘、自动场景切换共享命令锁。
 	Control  sync.Locker
 	Engine   *engine.Engine
-	Device   *device.Controller
+	Device   Keyboard
 	Settings *store.Settings
 	Agent    *agent.Store
 	Pomodoro *engine.Pomodoro
@@ -84,6 +98,7 @@ type Server struct {
 
 	commands    sync.Mutex
 	broadcastMu sync.Mutex
+	lastSent    liveStatus // 由 broadcastMu 保护
 }
 
 // New 创建一个 API 服务。
@@ -933,13 +948,43 @@ func (h *hub) take(sub *subscription) (state, frame []byte) {
 	return
 }
 
+// liveStatus 只记录无需用户操作也会变化的字段，不保留会话或帧内容。
+type liveStatus struct {
+	device  device.Status
+	output  engine.OutputStatus
+	knobSel string
+}
+
+func (s *Server) sendStateLocked(st State, b []byte) {
+	s.lastSent = liveStatus{st.Device, st.Output, st.KnobSel}
+	s.hub.send(append([]byte("event: state\ndata: "), append(b, '\n', '\n')...))
+}
+
 // Broadcast 推送一次全量状态。
 func (s *Server) Broadcast() {
 	s.broadcastMu.Lock()
 	defer s.broadcastMu.Unlock()
+	s.broadcastLocked()
+}
+
+func (s *Server) broadcastLocked() {
 	st := s.state()
 	if b, err := json.Marshal(st); err == nil {
-		s.hub.send(append([]byte("event: state\ndata: "), append(b, '\n', '\n')...))
+		s.sendStateLocked(st, b)
+	}
+}
+
+// 以实际送出的状态为准。两次预览采样之间可能已经推送过 pending=true，
+// 随后设备又恢复正常，单纯比较相邻两次采样会漏掉最后一次更新。
+func (s *Server) refreshLiveStatus() {
+	s.broadcastMu.Lock()
+	defer s.broadcastMu.Unlock()
+	cur := liveStatus{device: s.d.Device.Status(), output: s.d.Engine.Status()}
+	if s.d.KnobSel != nil {
+		cur.knobSel = s.d.KnobSel()
+	}
+	if !reflect.DeepEqual(cur, s.lastSent) {
+		s.broadcastLocked()
 	}
 }
 
@@ -966,17 +1011,12 @@ func (s *Server) RunPreview(ctx context.Context, every time.Duration) {
 	defer t.Stop()
 
 	var lastM, lastK string
-	var lastOutput engine.OutputStatus
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			status := s.d.Engine.Status()
-			if status != lastOutput {
-				lastOutput = status
-				s.Broadcast()
-			}
+			s.refreshLiveStatus()
 			ms, ks, ok := s.currentFrame()
 			if !ok || (ms == lastM && ks == lastK) {
 				continue
@@ -1001,11 +1041,17 @@ func (s *Server) serveSSE(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 
+	// 订阅和首个快照与广播串行，避免先收到新状态、再取出过期的排队状态。
+	s.broadcastMu.Lock()
+	st := s.state()
+	first, err := json.Marshal(st)
+	if err == nil && !reflect.DeepEqual(liveStatus{st.Device, st.Output, st.KnobSel}, s.lastSent) {
+		s.sendStateLocked(st, first) // 先同步已有订阅者
+	}
 	ch := s.hub.add()
+	s.broadcastMu.Unlock()
 	defer s.hub.remove(ch)
 
-	// 先把当前状态全给一遍，页面不用再单独拉
-	first, _ := json.Marshal(s.state())
 	fmt.Fprintf(w, "event: state\ndata: %s\n\n", first)
 	// 帧快照也要给：RunPreview 只在画面变化时推帧，静态场景下
 	// 新订阅者等不到下一条 frame 事件，预览会一直黑着。

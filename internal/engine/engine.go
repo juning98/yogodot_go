@@ -256,7 +256,7 @@ func (e *Engine) Drain(ctx context.Context) error {
 		case <-timer.C:
 		}
 		r := e.latest.Load()
-		if r == nil {
+		if r == nil || !e.current(r.rev) {
 			continue
 		}
 		if g, ok := e.sink.(interface{ Generation() uint64 }); ok {

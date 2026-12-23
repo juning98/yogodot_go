@@ -9,10 +9,10 @@
 package device
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,20 +64,22 @@ func debugf(format string, args ...any) {
 // SharedBackoff 是看到别的程序的回包后，yogod 暂停发送多久。
 const SharedBackoff = 10 * time.Second
 
-// pendingReq 是一条在等回包的请求。读配置的回包必须序号、命令、偏移都对上才算数：
+// pendingReq 是一条在等回包的请求。读配置必须核对序号、命令、偏移和声明长度：
 // 别的程序（官方 HUB）用的也是 1..250 的序号，只认序号会把它的回包当成自己的。
 type pendingReq struct {
-	ch  chan []byte
-	cmd proto.Cmd
-	off uint16
+	ch     chan []byte
+	cmd    proto.Cmd
+	off    uint16
+	length byte
 }
 
 // sentReq 记最近发出的请求，用来认出自己迟到的回包（不算别的程序的）。
 type sentReq struct {
-	seq byte
-	cmd proto.Cmd
-	off uint16
-	at  time.Time
+	seq    byte
+	cmd    proto.Cmd
+	off    uint16
+	length byte
+	at     time.Time
 }
 
 // RateTier 是用户可选的推帧档位。
@@ -128,12 +130,15 @@ type Power struct {
 
 // Status 是对外报告的设备状态（给 API / 日志 / 托盘用）。
 type Status struct {
-	Connected bool   `json:"connected"`
-	Awake     bool   `json:"awake"`
-	Product   string `json:"product"`
-	Wired     bool   `json:"wired"`
-	Error     string `json:"error"`
-	Power     *Power `json:"power"`
+	Connected   bool   `json:"connected"`
+	Awake       bool   `json:"awake"`
+	Product     string `json:"product"`
+	Wired       bool   `json:"wired"`
+	Error       string `json:"error"`
+	Power       *Power `json:"power"`
+	Shared      bool   `json:"shared"`
+	LinkError   string `json:"linkError"`
+	RestoreNote string `json:"restoreNote"`
 }
 
 // Controller 拥有唯一一条到键盘的连接。
@@ -148,6 +153,7 @@ type deviceLink interface {
 type Controller struct {
 	mu   sync.Mutex // 保护短时状态快照；设备事务由工作循环串行执行
 	link deviceLink
+	dial func(hid.Interface) (deviceLink, hid.Interface, error)
 	info hid.Interface
 	seq  proto.SeqRing
 
@@ -155,17 +161,19 @@ type Controller struct {
 	recent  [64]sentReq // 环形，最近发出的请求
 	recentN int
 	// sharedUntil 之前有别的程序在和键盘通信：transact 一律不发。
-	sharedUntil time.Time
-	lastHand    time.Time
-	awake       bool
-	lastErr     string
-	haveCfg     bool
-	lastCfg     proto.Config
-	power       *Power
-	powerAt     time.Time
-	closed      bool
-	stopRead    chan struct{}
-	readDone    chan struct{}
+	sharedUntil   time.Time
+	traffic       uint64 // 每次外部读写递增，防止暂停过期后续写旧快照
+	foreignWrites uint64 // 仅外部写入会撤销背光还原授权
+	lastHand      time.Time
+	awake         bool
+	lastErr       string
+	haveCfg       bool
+	lastCfg       proto.Config
+	power         *Power
+	powerAt       time.Time
+	closed        bool
+	stopRead      chan struct{}
+	readDone      chan struct{}
 
 	workOnce    sync.Once
 	work        chan func()
@@ -179,6 +187,13 @@ type Controller struct {
 	// 工作循环读写）。这期间背光可能已经离开推流模式（cmd 47 生效了而回包丢了），
 	// 不能把这时读到的灯效当成用户自己的。
 	blRestorePending bool
+	restoreRevision  uint64
+	interim          proto.Patch // cmd 47 后实读的临时值，不能作为用户备份
+	uncertain        bool
+	markRestore      func(bool) error
+	saveOwn          func(proto.Patch) error
+	saveRetry        bool
+	initialConfig    func(proto.Config) error
 	restoreNote      string // 背光还原没完成的原因，状态里显示；c.mu 保护
 }
 
@@ -194,71 +209,75 @@ func Open(ctx context.Context) (*Controller, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(ifaces) == 0 {
-		return nil, fmt.Errorf("device: 没找到键盘或接收器（VID %04X, FF60/61）", hid.VID)
-	}
-
-	var spare *Controller
-	for _, it := range ifaces {
-		c, err := openOne(ctx, it)
-		if err != nil {
-			continue
-		}
-		if c.ping(ctx) {
-			c.awake = true
-			return c, nil
-		}
-		if spare == nil {
-			spare = c // 都不应答：留一个兜底，等键盘醒过来
-		} else {
-			c.close()
-		}
-	}
-	if spare != nil {
-		spare.lastErr = "键盘没应答（关机 / 不在 2.4G 档 / 没电）"
-		return spare, nil
-	}
-	return nil, fmt.Errorf("device: %d 个厂商口都打不开", len(ifaces))
-}
-
-func openOne(ctx context.Context, it hid.Interface) (*Controller, error) {
 	c := &Controller{}
-	if err := c.attach(it); err != nil {
+	if err := c.selectPort(ctx, ifaces); err != nil && !(errors.Is(err, ErrShared) && c.Connected()) {
+		c.close()
 		return nil, err
 	}
 	return c, nil
 }
 
-// attach 把控制器装到一个接口上：开句柄、起读循环。
-//
-// 字段写入全部在 mu 内一次完成：swap 是在控制器对外服务期间调用的，
-// transact/readLoop 从别的 goroutine 并发读这些字段 —— 之前的"先写 link
-// 再建 pending"中间窗会让回包投进旧 map，等待方 900ms 白等。
-func (c *Controller) attach(it hid.Interface) error {
+func dialHID(it hid.Interface) (deviceLink, hid.Interface, error) {
 	l, err := hid.Open(it.Path, it.RxLen, it.TxLen)
 	if err != nil {
+		return nil, it, err
+	}
+	if name := l.ProductName(); name != "" {
+		it.Product = name
+	}
+	return l, it, nil
+}
+
+// 每次只保留一个读循环。探测成功后直接使用该句柄，避免第二次打开失败、
+// 同一路径的旧读循环把新探测误判成 HUB。全睡眠时保留一个可用的等待口。
+func (c *Controller) selectPort(ctx context.Context, ifaces []hid.Interface) error {
+	oldPath := c.Path()
+	for i, it := range ifaces {
+		if it.Path == oldPath {
+			ifaces[0], ifaces[i] = it, ifaces[0]
+			break
+		}
+	}
+	var spare *hid.Interface
+	for _, it := range ifaces {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if c.Shared() {
+			return ErrShared
+		}
+		if err := c.swap(it); err != nil {
+			if errors.Is(err, ErrShared) {
+				return err
+			}
+			continue
+		}
+		if c.ping(ctx) {
+			return nil
+		}
+		if c.Shared() {
+			return ErrShared
+		}
+		if spare == nil {
+			spare = &it
+		}
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info := it
-	// 产品名带 "Dongle" 就是 2.4G 接收器；不带就是数据线直连
-	if name := l.ProductName(); name != "" {
-		info.Product = name
+	if spare != nil {
+		if !c.Connected() {
+			return c.swap(*spare)
+		}
+		return nil
 	}
-
-	c.mu.Lock()
-	c.link = l
-	c.generation.Add(1)
-	c.appliedMode = nil
-	c.info = info
-	c.pending = make(map[byte]pendingReq)
-	c.stopRead = make(chan struct{})
-	c.readDone = make(chan struct{})
-	done := c.readDone
-	c.mu.Unlock()
-
-	// 读循环在锁外启动：它第一件事就是捕获 link/stop，不能被锁卡住
-	go c.readLoop(done)
-	return nil
+	if len(ifaces) == 0 {
+		if err := c.detach(); err != nil {
+			return err
+		}
+		return fmt.Errorf("device: 没找到键盘或接收器（VID %04X, FF60/61）", hid.VID)
+	}
+	return fmt.Errorf("device: %d 个厂商口都打不开", len(ifaces))
 }
 
 // Wired 报告当前是不是数据线直连。有线基本等于在充电。
@@ -302,7 +321,8 @@ func (c *Controller) Status() Status {
 	if errText == "" && c.restoreNote != "" {
 		errText = c.restoreNote
 	}
-	if time.Now().Before(c.sharedUntil) {
+	shared := time.Now().Before(c.sharedUntil)
+	if shared {
 		errText = "另一个程序（如官方 HUB）正在使用键盘，yogod 暂停发送"
 	}
 	return Status{
@@ -312,6 +332,7 @@ func (c *Controller) Status() Status {
 		Wired:     !c.info.IsDongle(),
 		Error:     errText,
 		Power:     power,
+		LinkError: c.lastErr, Shared: shared, RestoreNote: c.restoreNote,
 	}
 }
 
@@ -323,6 +344,7 @@ func (c *Controller) close() error {
 		return nil
 	}
 	c.closed = true
+	c.awake = false
 	l := c.link
 	stop := c.stopRead
 	done := c.readDone
@@ -356,115 +378,103 @@ func VendorPaths() ([]string, error) {
 	return out, nil
 }
 
-// Reopen 重新发现设备并热切换链路。
-//
-// 键盘在有线/2.4G 之间切换后，旧接口死掉、另一个接口后面才有键盘 ——
-// 捏着旧句柄只会对着空气推帧。这里像 Open 一样逐个握手选活口：
-//
-//   - 找到应答的链路 → 换上去，返回 nil
-//   - 旧口自己复活了 → 保留旧连接（同口恢复画面最连贯）
-//   - 都没应答 → 旧口还在枚举里就保留旧连接（键盘可能只是睡了）；
-//     旧口已消失就占住一个口，等键盘醒过来
+// reopen 与首次连接使用同一套应答判定；让路时连枚举也不做。
 func (c *Controller) reopen(ctx context.Context) error {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return ErrNotConnected
+	}
+	if c.Shared() {
+		return ErrShared
+	}
+	ifaces, err := hid.VendorInterfaces()
+	if err != nil {
+		return err
+	}
+	if err = c.selectPort(ctx, ifaces); err != nil {
+		return err
+	}
+	if !c.Awake() {
+		return errors.New("device: 键盘没应答，等待唤醒")
+	}
+	return nil
+}
+
+// detach 等旧循环退出后才安装下一个，避免旧回包跨会话投递。
+func (c *Controller) detach() error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return ErrNotConnected
 	}
-	oldPath := c.info.Path
+	if time.Now().Before(c.sharedUntil) {
+		c.mu.Unlock()
+		return ErrShared
+	}
+	old, stop, done := c.link, c.stopRead, c.readDone
+	c.link = nil
+	c.awake, c.haveCfg = false, false
+	c.power, c.powerAt = nil, time.Time{}
+	c.lastHand = time.Time{}
+	c.lastErr = "设备未连接"
+	c.appliedMode = nil
+	c.generation.Add(1)
+	if c.blRestorePending {
+		c.blRestorePending = false
+		c.uncertain = true
+		c.interim = nil
+		c.restoreNote = uncertainBacklight
+	}
 	c.mu.Unlock()
-
-	ifaces, err := hid.VendorInterfaces()
-	if err != nil {
-		return err
+	if old != nil {
+		close(stop)
+		_ = old.Close()
+		<-done
 	}
-	if len(ifaces) == 0 {
-		return fmt.Errorf("device: 没找到键盘或接收器（VID %04X, FF60/61）", hid.VID)
-	}
-	// 优先探测原接口，确认应答后重新建立会话。
-	for i := range ifaces {
-		if ifaces[i].Path == oldPath {
-			ifaces[0], ifaces[i] = ifaces[i], ifaces[0]
-			break
-		}
-	}
-
-	for _, it := range ifaces {
-		n, err := openOne(ctx, it)
-		if err != nil {
-			continue
-		}
-		if !n.ping(ctx) {
-			n.close()
-			continue
-		}
-		n.close()
-		// 即使路径没变也重建读循环；旧句柄的读循环可能已经退出。
-		return c.swap(it, true)
-	}
-
-	// 没有活口：旧口还在枚举里就留着，键盘睡了比换错了强
-	for _, it := range ifaces {
-		if it.Path == oldPath {
-			return errors.New("device: 键盘没应答（可能睡了），保留旧链路")
-		}
-	}
-	// 旧口已从系统消失：占住一个口等键盘醒
-	return c.swap(ifaces[0], false)
+	return nil
 }
 
-// swap 拆掉当前连接，把控制器装到新接口上。awake 传入这次切换后
-// 设备是否应答应答（Reopen 选口时刚 ping 过）。
-//
-// 新链路的配置与电量缓存作废；连接代数变化通知引擎重放当前目标。
-func (c *Controller) swap(it hid.Interface, awake bool) error {
-	c.mu.Lock()
-	old := c.link
-	oldStop, oldDone := c.stopRead, c.readDone
-	c.link = nil
-	c.mu.Unlock()
-
-	if old != nil {
-		close(oldStop)
-		_ = old.Close()
-		<-oldDone
+func (c *Controller) swap(it hid.Interface) error {
+	if err := c.detach(); err != nil {
+		return err
 	}
-
-	if err := c.attach(it); err != nil {
+	if c.Shared() {
+		return ErrShared
+	}
+	dial := c.dial
+	if dial == nil {
+		dial = dialHID
+	}
+	l, info, err := dial(it)
+	if err != nil {
 		c.mu.Lock()
-		c.awake = false
 		c.lastErr = "重连失败：" + err.Error()
 		c.mu.Unlock()
 		return err
 	}
-
 	c.mu.Lock()
-	c.awake = awake
-	if awake {
-		c.lastErr = ""
-	} else {
-		c.lastErr = "键盘没应答（关机 / 不在 2.4G 档 / 没电）"
+	if info.Path != c.info.Path {
+		c.recent = [64]sentReq{}
+		c.recentN = 0
 	}
-	c.power, c.powerAt = nil, time.Time{}
-	c.haveCfg = false
-	c.lastHand = time.Time{}
+	c.link, c.info = l, info
+	c.pending = make(map[byte]pendingReq)
+	c.stopRead, c.readDone = make(chan struct{}), make(chan struct{})
+	stop, done := c.stopRead, c.readDone
+	c.awake = false
+	c.lastErr = "键盘没应答（关机 / 不在 2.4G 档 / 没电）"
 	c.mu.Unlock()
+	go c.readLoop(l, stop, done)
 	return nil
 }
 
 // ── 收 ────────────────────────────────────────────────────────────
 
 // readLoop 一直读，按 seq 把回包投递给等待的命令。
-//
-// 一条 readLoop 终身服务一条 link（新 attach 会起新的循环），
-// 所以 link/stop 在启动时捕获一次；pending map 则每次在锁内读字段 ——
-// swap 会整体替换它。
-func (c *Controller) readLoop(done chan struct{}) {
+func (c *Controller) readLoop(link deviceLink, stop <-chan struct{}, done chan struct{}) {
 	defer close(done)
-	c.mu.Lock()
-	link := c.link
-	stop := c.stopRead
-	c.mu.Unlock()
 	for {
 		select {
 		case <-stop:
@@ -481,7 +491,10 @@ func (c *Controller) readLoop(done chan struct{}) {
 			// 正常的拆链也会走到这（swap 先关 stop 再 Close），
 			// 错误文案由 swap 覆盖，这里只管让循环退出。
 			c.mu.Lock()
-			c.lastErr = "读失败：" + err.Error()
+			if c.link == link && !c.closed {
+				c.lastErr = "读失败：" + err.Error()
+				c.awake = false
+			}
 			c.mu.Unlock()
 			return
 		}
@@ -505,6 +518,10 @@ func (c *Controller) handleReply(b []byte) {
 	foreign := !mine && isConfigCmd(p.Cmd) && !c.sentRecentlyLocked(p)
 	if foreign {
 		c.sharedUntil = time.Now().Add(SharedBackoff)
+		c.traffic++
+		if p.Cmd == proto.CmdWriteConfig {
+			c.foreignWrites++
+		}
 	}
 	c.mu.Unlock()
 	if mine {
@@ -527,14 +544,18 @@ func replyMatches(req pendingReq, p proto.Packet) bool {
 		return false
 	}
 	if req.cmd == proto.CmdReadConfig {
-		return p.Offset == req.off
+		// HID 报告总是定长。未返回的数据也会补零，不能拿它覆盖原配置。
+		return p.Offset == req.off && p.Length == req.length
 	}
 	return true
 }
 
 // rememberSentLocked 记下一条发出的请求。调用方持有 c.mu。
 func (c *Controller) rememberSentLocked(p proto.Packet) {
-	c.recent[c.recentN%len(c.recent)] = sentReq{seq: p.Seq, cmd: p.Cmd, off: p.Offset, at: time.Now()}
+	if !isConfigCmd(p.Cmd) {
+		return
+	}
+	c.recent[c.recentN%len(c.recent)] = sentReq{seq: p.Seq, cmd: p.Cmd, off: p.Offset, length: p.Length, at: time.Now()}
 	c.recentN++
 }
 
@@ -546,7 +567,7 @@ func (c *Controller) sentRecentlyLocked(p proto.Packet) bool {
 		if r.seq != p.Seq || r.cmd != p.Cmd || !r.at.After(cutoff) {
 			continue
 		}
-		if p.Cmd == proto.CmdReadConfig && r.off != p.Offset {
+		if p.Cmd == proto.CmdReadConfig && (r.off != p.Offset || r.length != p.Length) {
 			continue
 		}
 		return true
@@ -565,6 +586,9 @@ func (c *Controller) Shared() bool {
 
 // transact 发一条命令并等回包。超时返回 (nil, nil)；连接问题时返回 (nil, err)。
 func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	if c.link == nil || c.closed {
 		c.mu.Unlock()
@@ -574,13 +598,22 @@ func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) 
 		c.mu.Unlock()
 		return nil, ErrShared
 	}
+	if !c.awake && (pkt.Cmd == proto.CmdSyncLED || pkt.Cmd == proto.CmdMatrix || pkt.Cmd == proto.CmdWriteConfig || pkt.Cmd == proto.CmdEndSyncLED || pkt.Cmd == proto.CmdEndSyncDot) {
+		c.mu.Unlock()
+		return nil, ErrNotConnected
+	}
 	pkt.Seq = c.seq.Next()
 	c.rememberSentLocked(pkt)
 
+	// 65 字节有线口实测会吞掉紧跟在握手后的第一条读命令。
+	// 对握手和有提交副作用的配置分段，给固件一次回显机会。帧吞吐保持不变。
+	pace := c.info.TxLen > proto.WireLen && !c.info.IsDongle() &&
+		(pkt.Cmd == proto.CmdHandshake || pkt.Cmd == proto.CmdWriteConfig)
+	wait = wait || pace
 	var ch chan []byte
 	if wait {
 		ch = make(chan []byte, 1)
-		c.pending[pkt.Seq] = pendingReq{ch: ch, cmd: pkt.Cmd, off: pkt.Offset}
+		c.pending[pkt.Seq] = pendingReq{ch: ch, cmd: pkt.Cmd, off: pkt.Offset, length: pkt.Length}
 	}
 	link := c.link
 	c.mu.Unlock()
@@ -609,7 +642,12 @@ func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) 
 		return nil, nil
 	}
 
-	timer := time.NewTimer(ReplyTimeout)
+	timeout := ReplyTimeout
+	if pace {
+		// 无回显的固件也能继续。在线及提交成功仍须由实际配置回读判定。
+		timeout = 25 * time.Millisecond
+	}
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case b := <-ch:
@@ -630,6 +668,10 @@ func (c *Controller) transact(ctx context.Context, pkt proto.Packet, wait bool) 
 func (c *Controller) handshake(ctx context.Context) {
 	c.mu.Lock()
 	now := time.Now()
+	if now.Before(c.sharedUntil) {
+		c.mu.Unlock()
+		return
+	}
 	if now.Sub(c.lastHand) < HandshakeEvery {
 		c.lastHand = now
 		c.mu.Unlock()
@@ -646,12 +688,38 @@ func (c *Controller) ping(ctx context.Context) bool {
 	c.lastHand = time.Time{} // 强制握手
 	c.mu.Unlock()
 	c.handshake(ctx)
-	b, err := c.transact(ctx, proto.New(proto.CmdReadConfig, 0, nil), true)
-	return err == nil && b != nil
+	ck := proto.ConfigChunks[0]
+	b, err := c.transact(ctx, proto.NewLen(proto.CmdReadConfig, ck.Offset, ck.Length, nil), true)
+	ok := err == nil && validChunk(ck, b)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.awake = ok
+	if !ok && c.lastErr == "" {
+		c.lastErr = "键盘未应答"
+	}
+	return ok
+}
+
+func validChunk(ck proto.Chunk, b []byte) bool {
+	return len(b) >= int(ck.Length) && (ck.Offset >= 48 || !allZero(b[:ck.Length]))
 }
 
 // EndDotSync 结束固件点阵同步会话。官方自定义播放在设置模式 6 前执行此操作。
 func (c *Controller) endDotSync(ctx context.Context) error {
+	// cmd 61 自身会改动点阵模式（有线真机 6 → 0）。必须先保存原值，
+	// 不能等到随后的 patchConfig 才备份，也不能把这里的快照用于提交。
+	if c.needInitialConfig() {
+		cfg, r, err := c.freshConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if err = c.saveInitialConfig(cfg); err != nil {
+			return err
+		}
+		if err = c.checkRevision(r); err != nil {
+			return err
+		}
+	}
 	c.handshake(ctx)
 	b, err := c.transact(ctx, proto.New(proto.CmdEndSyncDot, 0, nil), true)
 	if err != nil {
@@ -695,7 +763,7 @@ func (c *Controller) readConfig(ctx context.Context) (proto.Config, error) {
 			}
 			// 键盘睡着或没连上时，接收器会替它回包：包头照常，数据全 0（真机所见）。
 			// 前两段在正常配置里不可能全 0；拿它当真再写回去，会把背光等配置清零。
-			if ck.Offset < 48 && allZero(b[:ck.Length]) {
+			if !validChunk(ck, b) {
 				ok = false
 				lastErr = fmt.Errorf("device: 读配置拿到空数据（offset %d，键盘可能睡着或没连上）", ck.Offset)
 				break
@@ -731,72 +799,137 @@ func allZero(b []byte) bool {
 	return true
 }
 
-// WriteConfig 写完整的 64 字节配置。
-// （调试日志见 writeConfig）
+// 显式整包写（bench 还原）也必须以实读为前提，且回读确认。
 func (c *Controller) writeConfig(ctx context.Context, cfg proto.Config) error {
-	debugf("写完整配置：背光 %v", cfg[2:10])
-	c.handshake(ctx)
-	// 进/出同步会话前先收尾，官方也是这么做的
-	_ = c.endKeySync(ctx)
-	for _, ck := range proto.ConfigChunks {
-		payload := cfg[ck.Offset : int(ck.Offset)+int(ck.Length)]
-		if _, err := c.transact(ctx,
-			proto.NewLen(proto.CmdWriteConfig, ck.Offset, ck.Length, payload), false); err != nil {
-			return err
-		}
+	p := make(proto.Patch, len(cfg))
+	for i, v := range cfg {
+		p[i] = v
 	}
+	_, err := c.patchConfig(ctx, p)
+	return err
+}
+
+type configRevision struct{ traffic, writes uint64 }
+
+func (c *Controller) revision() configRevision {
 	c.mu.Lock()
-	c.lastCfg = cfg
-	c.haveCfg = true
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return configRevision{c.traffic, c.foreignWrites}
+}
+
+func (c *Controller) checkRevision(r configRevision) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.traffic != r.traffic || time.Now().Before(c.sharedUntil) {
+		return ErrShared
+	}
 	return nil
 }
 
-// PatchConfig 读-改-写，只动指定字节。
-func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.Config, error) {
-	return c.writePatch(ctx, patch, true)
+// 即使最后一段正好读到了自己的回包，也不能拿被外部流量打断的快照去写入。
+func (c *Controller) freshConfig(ctx context.Context) (proto.Config, configRevision, error) {
+	r := c.revision()
+	cfg, err := c.readConfig(ctx)
+	if err == nil {
+		err = c.checkRevision(r)
+	}
+	return cfg, r, err
 }
 
-// writePatch 同 patchConfig。endStream 为 false 时，改背光段也不先结束逐键推流：
-// 背光已经离开推流模式时用 —— cmd 47 不在推流时也会让固件切灯效（真机实测）。
-func (c *Controller) writePatch(ctx context.Context, patch proto.Patch, endStream bool) (proto.Config, error) {
+func (c *Controller) needInitialConfig() bool {
+	return c.initialConfig != nil && !c.uncertain && !c.blRestorePending
+}
+
+func (c *Controller) saveInitialConfig(cfg proto.Config) error {
+	if !c.needInitialConfig() || cfg.BLMode() == proto.BLModeStream {
+		return nil
+	}
+	if err := c.initialConfig(cfg); err != nil {
+		return fmt.Errorf("device: 键盘配置备份失败，暂不接管：%w", err)
+	}
+	c.initialConfig = nil
+	if len(c.backlightRestore()) == 0 {
+		c.SetBacklightRestore(BacklightOf(cfg))
+	}
+	return nil
+}
+
+func (c *Controller) patchConfig(ctx context.Context, patch proto.Patch) (proto.Config, error) {
 	if err := proto.CheckPatch(patch); err != nil {
 		return proto.Config{}, err
 	}
-
-	cfg, err := c.readConfig(ctx)
+	cfg, r, err := c.freshConfig(ctx)
 	if err != nil {
 		return proto.Config{}, err
 	}
-	out := cfg.Patch(patch)
-	if out == cfg {
-		// 一个字节都没变就不写 —— 写 blMode 会重触发固件灯效（肉眼可见的闪），
-		// 重进同一场景（伴侣 → 伴侣）不该有这种副作用。漂移照样会被修：
-		// 上面是每次实读，配置不一致时这里一定不相等。
-		return cfg, nil
+	if err = c.saveInitialConfig(cfg); err != nil {
+		return proto.Config{}, err
 	}
-	debugf("写配置：补丁 %v，背光 %v → %v", patch, cfg[2:10], out[2:10])
-	// 背光段没变时不结束背光同步（点阵操作不该打断背光推流）。
-	if endStream && !bytes.Equal(cfg[:24], out[:24]) {
-		if err := c.endKeySync(ctx); err != nil {
+	if cfg.BLMode() == proto.BLModeStream && !maps.Equal(BacklightOf(cfg), BacklightOf(cfg.Patch(patch))) {
+		if err = c.checkRevision(r); err != nil {
+			return proto.Config{}, err
+		}
+		if err = c.endKeySync(ctx); err != nil {
+			return proto.Config{}, err
+		}
+		// cmd 47 会异步改变配置，不能再使用之前的快照。
+		cfg, err = c.readConfig(ctx)
+		if err != nil {
 			return proto.Config{}, err
 		}
 	}
-	// 三段全写，没变的段也用刚读到的值写一遍，最后一段提交（真机实测）：
-	// 固件有一块暂存区，写末段时把整块 64 字节一起生效，而不是只生效这次写的段。
-	// 只写变化段的话，暂存区里别人（或更早）写过却没提交的旧段会被一起提交 ——
-	// 比如官方 HUB 设好的背光被旧值盖掉。
+	return c.commitPatch(ctx, cfg, r, patch)
+}
+
+func (c *Controller) commitPatch(ctx context.Context, cfg proto.Config, r configRevision, patch proto.Patch) (proto.Config, error) {
+	if err := c.checkRevision(r); err != nil {
+		return proto.Config{}, err
+	}
+	out := cfg.Patch(patch)
+	if cfg == out {
+		return cfg, nil
+	}
+	debugf("写配置：补丁 %v，背光 %v → %v", patch, cfg[2:10], out[2:10])
+	// 固件只在末段提交整个暂存区，必须用同一份新快照依次覆盖全部三段。
 	for _, ck := range proto.ConfigChunks {
+		if err := c.checkRevision(r); err != nil {
+			return proto.Config{}, err
+		}
 		end := int(ck.Offset) + int(ck.Length)
 		if _, err := c.transact(ctx, proto.NewLen(proto.CmdWriteConfig, ck.Offset, ck.Length, out[ck.Offset:end]), false); err != nil {
 			return proto.Config{}, err
 		}
 	}
-	c.mu.Lock()
-	c.lastCfg = out
-	c.haveCfg = true
-	c.mu.Unlock()
-	return out, nil
+	// 写成功只表示交给了传输层，缓存只能由 readConfig 更新。
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(endKeySyncSettle):
+			case <-ctx.Done():
+				return proto.Config{}, ctx.Err()
+			}
+		}
+		if err := c.checkRevision(r); err != nil {
+			return proto.Config{}, err
+		}
+		got, err := c.readConfig(ctx)
+		if err != nil {
+			return proto.Config{}, err
+		}
+		if err = c.checkRevision(r); err != nil {
+			return proto.Config{}, err
+		}
+		if got == out {
+			return got, nil
+		}
+		cfg = got
+	}
+	for off, want := range out {
+		if cfg[off] != want {
+			return cfg, fmt.Errorf("device: 配置尚未生效（offset %d 回读 %d，应为 %d）", off, cfg[off], want)
+		}
+	}
+	return cfg, nil
 }
 
 // endKeySyncSettle 是结束逐键推流后等固件切回灯效的时间。
@@ -854,6 +987,8 @@ func (c *Controller) powerInfo(ctx context.Context, force bool) (*Power, error) 
 	if len(b) < 2 || (b[0] == 0 && b[1] == 0) {
 		c.mu.Lock()
 		p := c.power
+		c.awake = false
+		c.lastErr = "电量查询未应答"
 		c.mu.Unlock()
 		if p == nil {
 			return nil, errors.New("device: 读不到电量")

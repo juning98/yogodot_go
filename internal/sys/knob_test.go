@@ -29,6 +29,25 @@ func TestPickAppWindow(t *testing.T) {
 	}
 }
 
+func TestCodexWindowOwnership(t *testing.T) {
+	app := App{BundleID: "com.openai.codex", Exes: []string{"codex.exe", "chatgpt.exe"}}
+	chat := appWindow{handle: 1, visible: true, titled: true, exe: "C:/WindowsApps/OpenAI.ChatGPT_1.0__2p2nqsd0c76g0/app/ChatGPT.exe", codexTitle: true}
+	shared := appWindow{handle: 2, visible: true, titled: true, exe: "C:/WindowsApps/OpenAI.Codex_1.0__2p2nqsd0c76g0/app/ChatGPT.exe"}
+	codex := appWindow{handle: 3, visible: true, titled: true, exe: "C:/Apps/Codex.exe"}
+	for _, list := range [][]appWindow{{chat, shared, codex}, {codex, shared, chat}} {
+		if got := pickActivationWindow(list, app).handle; got != 3 {
+			t.Fatalf("wrong window: %d", got)
+		}
+	}
+	if pickActivationWindow([]appWindow{shared, chat}, app).handle != 0 {
+		t.Fatal("ambiguous chat selected")
+	}
+	shared.codexTitle = true
+	if pickActivationWindow([]appWindow{chat, shared}, app).handle != 2 {
+		t.Fatal("confirmed hosted window lost")
+	}
+}
+
 func TestAppKnown(t *testing.T) {
 	if (App{}).Known() {
 		t.Error("空 App 不应算已知")

@@ -5,6 +5,8 @@ yogod.log
 console.addr
 yogod.ico
 config.bak
+backlight.own
+backlight.pending
 portable
 
 # 打包产物

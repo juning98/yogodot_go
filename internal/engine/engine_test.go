@@ -20,6 +20,39 @@ type testScene struct {
 	slow         time.Duration
 }
 
+func TestDotOnlyPowerAndSwitches(t *testing.T) {
+	sink := &testSink{}
+	e := NewWithSink(sink, Options{})
+	pm := &PowerMonitor{}
+	e.SetPower(pm)
+	o := DefaultOutput()
+	o.KeysOwn = true
+	e.SetOutput(o)
+	sc := &testScene{}
+	runTestEngine(t, e, sc)
+	eventually(t, func() bool { return !e.Status().Pending })
+	for i, level := range []int{10, 5, 80, 10, 80} {
+		pm.PowerFn = func() *device.Power { return &device.Power{Percent: level} }
+		pm.Poll()
+		o.Enabled.Keys = i%2 == 0
+		o.KBBright = float64(i * 20)
+		o.DotBright = float64(i * 15)
+		o.Enabled.Matrix = i != 3
+		e.SetOutput(o)
+		eventually(t, func() bool { return !e.Status().Pending })
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if sink.attempts != 0 || sc.keys.Load() != 0 || len(sink.matrices) == 0 {
+		t.Fatal("unexpected frame counts")
+	}
+	for _, m := range sink.modes {
+		if m.Keys || !m.KeysOwn {
+			t.Fatalf("unexpected mode: %+v", m)
+		}
+	}
+}
+
 func (*testScene) Name() string          { return "test" }
 func (s *testScene) Animation() Channels { return Channels{s.dynamic, s.dynamic} }
 func (*testScene) Mode() device.Mode     { return device.Mode{Matrix: true, Keys: true, Effect: -1} }

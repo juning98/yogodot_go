@@ -4,7 +4,7 @@ package sys
 
 import (
 	"errors"
-	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,9 +21,7 @@ var (
 	procGetWindowTextLengthW     = moduser32.NewProc("GetWindowTextLengthW")
 	procGetWindowThreadProcessId = moduser32.NewProc("GetWindowThreadProcessId")
 	procGetForegroundWindow      = moduser32.NewProc("GetForegroundWindow")
-	procBringWindowToTop         = moduser32.NewProc("BringWindowToTop")
-	procAttachThreadInput        = moduser32.NewProc("AttachThreadInput")
-	procAllowSetForegroundWindow = moduser32.NewProc("AllowSetForegroundWindow")
+	procGetWindowTextW           = moduser32.NewProc("GetWindowTextW")
 
 	procOpenProcess                = modk32.NewProc("OpenProcess")
 	procQueryFullProcessImageNameW = modk32.NewProc("QueryFullProcessImageNameW")
@@ -36,7 +34,6 @@ const (
 	wsExToolWindow                 = 0x00000080
 	swRestore                      = 9
 	processQueryLimitedInformation = 0x1000
-	asfwAny                        = ^uintptr(0) // ASFW_ANY = (DWORD)-1
 )
 
 // EnumWindows 的回调只建一次（syscall.NewCallback 数量有上限），结果放进受锁保护的切片。
@@ -71,7 +68,15 @@ func topWindows() []appWindow {
 		owner, _, _ := procGetWindow.Call(h, gwOwner)
 		ex, _, _ := procGetWindowLongW.Call(h, gwlExStyle)
 		tl, _, _ := procGetWindowTextLengthW.Call(h)
+		codexTitle := false
+		if visible != 0 && matchExe(exe, []string{"chatgpt.exe"}) {
+			var title [256]uint16
+			procGetWindowTextW.Call(h, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
+			name := syscall.UTF16ToString(title[:])
+			codexTitle = name == "Codex" || strings.HasSuffix(name, " - Codex") || strings.HasSuffix(name, " — Codex")
+		}
 		out = append(out, appWindow{
+			pid: pid, codexTitle: codexTitle,
 			handle:  h,
 			exe:     exe,
 			visible: visible != 0,
@@ -98,68 +103,44 @@ func processImage(pid uint32) string {
 	return syscall.UTF16ToString(buf[:n])
 }
 
-// ActivateApp 找到应用的主窗口并切到前台（最小化的先还原）。
-//
-// 找不到可见的主窗口（没在运行，或只剩托盘图标）返回 false，调用方再决定要不要启动它。
-// yogod 在后台，按旋钮时最后一个输入事件（宏抬起的键）发给了前台程序，所以第一次
-// SetForegroundWindow 通常会被前台锁拦下；这时挂到当前前台窗口的输入队列上再切一次，
-// 这才是常走的路。不模拟按键，免得卡键。
+// ActivateApp 只对已确认的目标窗口尝试切换。找不到窗口时可由调用方发协议链接。
 func ActivateApp(app App) (bool, error) {
 	if len(app.Exes) == 0 {
 		return false, errors.New("sys: 不知道这个应用在 Windows 上的进程名")
 	}
-	hwnd := pickAppWindow(topWindows(), app.Exes)
-	if hwnd == 0 {
+	w := pickActivationWindow(topWindows(), app)
+	if w.handle == 0 {
 		return false, nil
 	}
-	return true, bringToFront(hwnd)
+	return true, bringToFront(w)
 }
 
-func bringToFront(hwnd uintptr) error {
+func windowPID(h uintptr) uint32 {
 	var pid uint32
-	procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
-		// 异步还原：目标应用卡住时不跟着卡（这里持有控制锁）
-		procShowWindowAsync.Call(hwnd, swRestore)
-	}
-	procSetForegroundWindow.Call(hwnd)
-	if foregroundIs(pid) {
-		return nil
-	}
-
-	// AttachThreadInput 作用于当前 OS 线程，挂上和解开必须在同一个线程
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	fg, _, _ := procGetForegroundWindow.Call()
-	fgThread, _, _ := procGetWindowThreadProcessId.Call(fg, 0)
-	me, _, _ := procGetCurrentThreadId.Call()
-	if fgThread != 0 && fgThread != me {
-		procAttachThreadInput.Call(me, fgThread, 1)
-		procBringWindowToTop.Call(hwnd)
-		procSetForegroundWindow.Call(hwnd)
-		procAttachThreadInput.Call(me, fgThread, 0)
-	}
-	if foregroundIs(pid) {
-		return nil
-	}
-	return errors.New("sys: Windows 没让切换前台窗口（前台锁）")
+	procGetWindowThreadProcessId.Call(h, uintptr(unsafe.Pointer(&pid)))
+	return pid
 }
 
-// foregroundIs 报告前台窗口是否属于进程 pid。切换由目标进程稍后完成，所以等一小会儿；
-// 按进程比而不是按窗口句柄比 —— 应用开着对话框时，前台是那个对话框。
-func foregroundIs(pid uint32) bool {
-	for i := 0; i < 5; i++ {
+// 不把输入队列附到无响应的前台线程，也不向任意进程授予前台权限。
+// 同一进程可以承载多个窗口，只有实际选中的窗口在前台且未最小化才算成功。
+func bringToFront(w appWindow) error {
+	if w.pid == 0 || windowPID(w.handle) != w.pid {
+		return errors.New("sys: 目标窗口已关闭或归属改变")
+	}
+	if iconic, _, _ := procIsIconic.Call(w.handle); iconic != 0 {
+		procShowWindowAsync.Call(w.handle, swRestore)
+	}
+	procSetForegroundWindow.Call(w.handle)
+	for i := 0; i < 10; i++ {
 		fg, _, _ := procGetForegroundWindow.Call()
-		var fpid uint32
-		if fg != 0 {
-			procGetWindowThreadProcessId.Call(fg, uintptr(unsafe.Pointer(&fpid)))
-		}
-		if fpid != 0 && fpid == pid {
-			return true
+		if fg == w.handle && windowPID(fg) == w.pid {
+			if iconic, _, _ := procIsIconic.Call(fg); iconic == 0 {
+				return nil
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	return false
+	return errors.New("sys: Windows 未确认目标窗口已切到前台")
 }
 
 // LaunchApp 用应用注册的协议地址启动它（Windows 上不按路径找安装位置）。
@@ -169,7 +150,3 @@ func LaunchApp(app App) error {
 	}
 	return OpenBrowser(app.Launch)
 }
-
-// allowForegroundHandoff 把切前台的权限让给接下来被拉起的程序（深链接的协议处理程序），
-// 这样应用收到链接后能自己把窗口切到前台。只有本进程自己有权限时才生效，失败无害。
-func allowForegroundHandoff() { procAllowSetForegroundWindow.Call(asfwAny) }

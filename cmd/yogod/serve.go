@@ -106,7 +106,6 @@ func runServe(addr string, noTray, noConsole bool) error {
 	}
 	defer a.dev.Close()
 	// 第一次接管前留一份键盘原配置；「只控制点阵屏」靠它把背光还给键盘
-	a.backupKeyboard(ctx)
 	a.loadBacklightRestore()
 	// 打字保护可关：开着时敲键盘暂停推帧、停手 250ms 补发;
 	// 关了动画不被打字打断（连接质量好才建议关，2.4G 下开着稳）。
@@ -294,11 +293,13 @@ func runServe(addr string, noTray, noConsole bool) error {
 		}
 		// 旋钮：官方 HUB 里映射成 F18–F20 或 Ctrl+Alt+Win(⌘)+F10/F9/F8。macOS 由菜单栏的主循环派发，
 		// Windows 由自己的热键线程派发
-		if err := sys.StartKnobKeys(func(k sys.KnobKey) {
-			logf("旋钮：%s", a.knobAction(k))
+		if stopKeys, err := sys.ListenKnobKeys(func(k sys.KnobKey) {
+			a.doKnob(k, true)
 		},
 			func(err error) { logf("旋钮热键不可用：%v", err) }); err != nil {
 			logf("旋钮热键不可用：%v", err)
+		} else {
+			defer stopKeys()
 		}
 		go func() { <-ctx.Done(); tr.Quit() }()
 		if err := tr.Run(ctx); err != nil {
@@ -331,6 +332,10 @@ func (a *app) startKeyHook() {
 // 注意不在"看起来健康"时主动探活：键盘自己的 900 秒休眠不该被我们戳醒。
 // reconcileEvery 是配置对账周期：一分钟一次，只读不写（漂移了才重推）。
 const reconcileEvery = 60 * time.Second
+
+func linkNeedsCheck(st device.Status) bool {
+	return !st.Shared && (!st.Connected || !st.Awake || st.LinkError != "")
+}
 
 func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *engine.PowerMonitor) {
 	t := time.NewTicker(2 * time.Second)
@@ -372,15 +377,15 @@ func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *
 			known = cur
 		}
 		st := a.dev.Status()
-		suspect := st.Error != "" || !st.Awake
+		suspect := linkNeedsCheck(st)
 		if !topoChanged && !suspect {
 			continue
 		}
 
 		// 纯嫌疑先探活：应了就没事（回包成功会顺手清掉 Error）；
 		// 应了但 awake 还是 false，说明设备之前不应答、刚回来，要重推画面。
-		if suspect && !topoChanged {
-			if _, err := a.dev.Power(ctx, true); err == nil {
+		if suspect && !topoChanged && st.Connected {
+			if a.dev.Probe(ctx) == nil {
 				if !st.Awake {
 					logf("键盘恢复应答（%s）", wiredName(a.dev.Wired()))
 					a.dev.ResetOutput(ctx)
@@ -391,7 +396,7 @@ func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *
 			}
 		}
 
-		if time.Since(lastTry) < 8*time.Second {
+		if a.dev.Shared() || (!topoChanged && time.Since(lastTry) < 8*time.Second) {
 			continue
 		}
 		lastTry = time.Now()
@@ -416,7 +421,7 @@ func (a *app) reconcileConfigIfDue(ctx context.Context, comp *engine.CompanionSc
 		return
 	}
 	*last = time.Now()
-	if !a.dev.Awake() || (pm != nil && pm.Action() == engine.BlankAll) {
+	if a.dev.Shared() || !a.dev.Awake() || (pm != nil && pm.Action() == engine.BlankAll) {
 		return
 	}
 	before := a.dev.Generation()
@@ -591,7 +596,7 @@ func (a *app) setKBEffect(id int) error {
 		a.st.Update(func(c *store.Settings) { c.KBEffect = before })
 		return err
 	}
-	if id == device.EffectKeyboardOwn && !a.hasKeyboardBackup() {
+	if id == device.EffectKeyboardOwn && len(loadRestoreTarget(a.dir)) == 0 {
 		logf("没有键盘原配置的备份：如果背光停在 yogod 的推流画面，请在官方 HUB 里重设一次背光")
 	}
 	// 「背光归键盘自己」作用于所有场景，走输出参数而不是只改主题场景
@@ -671,13 +676,70 @@ func (a *app) controlScene(id string, comp *engine.CompanionScene) error {
 // 打开链接、切窗口可能被卡住的前台应用拖住，不能连带卡住控制台操作和 hook 上报。
 // 结果记下来广播给控制台，实体旋钮按下没切过去时页面上也看得到。
 func (a *app) knobAction(key sys.KnobKey) string {
+	return a.doKnob(key, false)
+}
+
+// 消息泵的动作按到达顺序选目标，跳转不占用分发线程。即使系统调用一直
+// 不返回，最多留一个未完成的跳转，HTTP、转动和退出都不需要等它。
+func (a *app) doKnob(key sys.KnobKey, async bool) string {
+	k := a.knob
 	a.controlMu.Lock()
-	note, t := a.knob.handle(key)
-	a.controlMu.Unlock()
-	if t != nil {
-		note = a.knob.jump(*t)
+	k.serial++
+	id := k.serial
+	var note string
+	var target *knobTarget
+	if key == sys.KnobPress && k.jumping.Load() {
+		note = "上次跳转仍未结束，请稍后再试"
+	} else {
+		note, target = k.handle(key)
 	}
-	a.knob.last.Store(&knobNote{text: note, at: time.Now()})
-	a.api.Broadcast()
-	return note
+	if target == nil {
+		k.last.Store(&knobNote{text: note, at: time.Now()})
+		a.controlMu.Unlock()
+		a.api.Broadcast()
+		return note
+	}
+	k.jumping.Store(true)
+	a.controlMu.Unlock()
+
+	wait := k.jumpTimeout
+	if wait <= 0 {
+		wait = 1500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	result := make(chan string, 1)
+	go func() {
+		current := func() bool {
+			a.controlMu.Lock()
+			defer a.controlMu.Unlock()
+			return ctx.Err() == nil && id == k.serial
+		}
+		text := k.jumpWhile(*target, current)
+		k.jumping.Store(false)
+		result <- text
+	}()
+	finish := func() string {
+		defer cancel()
+		var text string
+		select {
+		case text = <-result:
+		case <-ctx.Done():
+			text = "跳转超时，未确认前台窗口"
+		}
+		a.controlMu.Lock()
+		if id != k.serial {
+			a.controlMu.Unlock()
+			latest, _ := k.lastNote()
+			return latest
+		}
+		k.last.Store(&knobNote{text: text, at: time.Now()})
+		a.controlMu.Unlock()
+		a.api.Broadcast()
+		return text
+	}
+	if async {
+		go finish()
+		return ""
+	}
+	return finish()
 }

@@ -231,7 +231,12 @@ func (s *Settings) Save() error {
 	}
 	raw = append(raw, '\n')
 
-	dir := filepath.Dir(s.path)
+	return WriteAtomic(s.path, raw)
+}
+
+// WriteAtomic 先写同目录临时文件，成功后替换，避免截断已有的设置或灯效。
+func WriteAtomic(path string, raw []byte) error {
+	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".settings-*.tmp")
 	if err != nil {
 		return fmt.Errorf("store: 建临时文件失败: %w", err)
@@ -250,7 +255,7 @@ func (s *Settings) Save() error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpName, s.path)
+	return os.Rename(tmpName, path)
 }
 
 // ── 键盘配置备份 ──────────────────────────────────────────────────
@@ -258,10 +263,27 @@ func (s *Settings) Save() error {
 // SaveKeyboardBackup 在还没备份过时落一份键盘原始配置。
 func SaveKeyboardBackup(dir string, cfg []byte) error {
 	p := filepath.Join(dir, KeyboardBackupFile)
-	if _, err := os.Stat(p); err == nil {
-		return nil // 已经有备份，绝不覆盖
+	if len(cfg) != 64 {
+		return fmt.Errorf("store: 无效的备份长度 %d", len(cfg))
 	}
-	return os.WriteFile(p, cfg, 0o644)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		_, err = LoadKeyboardBackup(dir)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(cfg); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(p)
+	}
+	return err
 }
 
 // LoadKeyboardBackup 读回键盘原始配置。
@@ -289,8 +311,12 @@ const PortableMarker = "portable"
 //     zip 解到下载目录双击就跑的话,
 //     不该把 settings.json / yogod.log 撒进下载目录里。
 func DefaultDir() string {
-	exe, err := os.Executable()
-	if err == nil {
+	exe, _ := os.Executable()
+	return defaultDir(exe)
+}
+
+func defaultDir(exe string) string {
+	if exe != "" {
 		dir := filepath.Dir(exe)
 		_, hasSettings := os.Stat(filepath.Join(dir, SettingsFile))
 		_, hasMarker := os.Stat(filepath.Join(dir, PortableMarker))
