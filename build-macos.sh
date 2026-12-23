@@ -16,7 +16,7 @@ for arch in arm64 amd64; do
   GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$tmp/yogod-$arch" ./cmd/yogod
 done
 lipo -create "$tmp/yogod-arm64" "$tmp/yogod-amd64" -output "$exe"
-lipo -verify_arch arm64 x86_64 "$exe"
+lipo "$exe" -verify_arch arm64 x86_64
 
 go run ./cmd/yogod/assets/generate.go -iconset "$tmp/yogod.iconset"
 iconutil -c icns "$tmp/yogod.iconset" -o "$app/Contents/Resources/yogod.icns"
