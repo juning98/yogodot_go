@@ -42,6 +42,7 @@ type app struct {
 	pomo *engine.Pomodoro
 	ag   *agent.Store
 	api  *api.Server
+	knob *knob
 
 	mu           sync.Mutex
 	transitionMu sync.Mutex
@@ -57,6 +58,9 @@ func runServe(addr string, noTray, noConsole bool) error {
 	defer stop()
 
 	a := &app{dir: store.DefaultDir()}
+	if os.Getenv("YOGO_DEBUG") == "1" {
+		device.Debugf = func(format string, args ...any) { logf("[debug] "+format, args...) }
+	}
 
 	// 单实例：两个实例会抢同一把键盘，也会各开一个托盘图标
 	mu, err := sys.AcquireSingleInstance("yogod")
@@ -101,6 +105,9 @@ func runServe(addr string, noTray, noConsole bool) error {
 		return err
 	}
 	defer a.dev.Close()
+	// 第一次接管前留一份键盘原配置；「只控制点阵屏」靠它把背光还给键盘
+	a.backupKeyboard(ctx)
+	a.loadBacklightRestore()
 	// 打字保护可关：开着时敲键盘暂停推帧、停手 250ms 补发;
 	// 关了动画不被打字打断（连接质量好才建议关，2.4G 下开着稳）。
 	// 用 atomic 是因为引擎的写 goroutine 和 HTTP 的 POST 都会碰它。
@@ -147,6 +154,7 @@ func runServe(addr string, noTray, noConsole bool) error {
 	a.pomo = engine.NewPomodoro(engine.DefaultPresets[0])
 	comp := &engine.CompanionScene{Store: a.ag}
 	comp.SetIdleAgent(a.st.IdleAgent)
+	comp.SetFaces(a.st.Snapshot().CompanionFaces)
 	a.comp = comp
 
 	// ── 场景切换 ──
@@ -161,6 +169,8 @@ func runServe(addr string, noTray, noConsole bool) error {
 	if err := a.switchScene(a.st.Mode, comp); err != nil {
 		logf("进入初始场景失败：%v", err)
 	}
+
+	a.knob = newKnob(a)
 
 	// ── API ──
 	a.api = api.New(api.Deps{
@@ -187,6 +197,13 @@ func runServe(addr string, noTray, noConsole bool) error {
 				a.startKeyHook()
 			}
 		},
+		SetFaces: comp.SetFaces,
+		Knob: func(action string) (string, error) {
+			key := map[string]sys.KnobKey{"prev": sys.KnobPrev, "next": sys.KnobNext, "press": sys.KnobPress}[action]
+			return a.knobAction(key), nil
+		},
+		KnobSel:  func() string { return a.knob.selectedSession() },
+		KnobNote: func() (string, time.Time) { return a.knob.lastNote() },
 		SetIdleAgent: func(id string) {
 			comp.SetIdleAgent(id)
 		},
@@ -235,6 +252,7 @@ func runServe(addr string, noTray, noConsole bool) error {
 					{ID: 3, Label: "番茄钟", Checked: cur == "pomodoro"},
 					{ID: 4, Label: "Coding 伴侣", Checked: cur == "companion"},
 					{Separator: true},
+					{ID: 6, Label: "只控制点阵屏", Checked: a.dotOnly()},
 					{ID: 5, Label: "开机自启", Checked: sys.AutostartEnabled()},
 					{Separator: true},
 					{ID: 9, Label: "退出"},
@@ -255,11 +273,32 @@ func runServe(addr string, noTray, noConsole bool) error {
 					if err := sys.SetAutostart(!sys.AutostartEnabled()); err != nil {
 						logf("开机自启切换失败：%v", err)
 					}
+				case 6:
+					id := device.EffectKeyboardOwn
+					if a.dotOnly() {
+						id = -1
+					}
+					// 和控制台的 POST 走同一把锁，两边同时切换不会交错
+					a.controlMu.Lock()
+					err := a.setKBEffect(id)
+					a.controlMu.Unlock()
+					if err != nil {
+						logf("只控制点阵屏切换失败：%v", err)
+					}
+					a.api.Broadcast()
 				case 9:
 					tr.Quit()
 				}
 			},
 			OnExit: stop,
+		}
+		// 旋钮：官方 HUB 里映射成 F18–F20 或 Ctrl+Alt+Win(⌘)+F10/F9/F8。macOS 由菜单栏的主循环派发，
+		// Windows 由自己的热键线程派发
+		if err := sys.StartKnobKeys(func(k sys.KnobKey) {
+			logf("旋钮：%s", a.knobAction(k))
+		},
+			func(err error) { logf("旋钮热键不可用：%v", err) }); err != nil {
+			logf("旋钮热键不可用：%v", err)
 		}
 		go func() { <-ctx.Done(); tr.Quit() }()
 		if err := tr.Run(ctx); err != nil {
@@ -299,11 +338,30 @@ func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *
 	known, _ := device.VendorPaths()
 	lastTry := time.Time{}
 	lastReconcile := time.Now()
+	wasShared := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+
+		// 别的程序（官方 HUB）在和键盘通信：完全让路，不探活、不重连、不对账。
+		// 它停下来以后重新应用模式（它可能改了点阵设置），画面接着推。
+		if a.dev.Shared() {
+			if !wasShared {
+				logf("检测到别的程序（如官方 HUB）在使用键盘，yogod 暂停发送")
+				a.api.Broadcast()
+			}
+			wasShared = true
+			continue
+		}
+		if wasShared {
+			wasShared = false
+			logf("别的程序已停下，yogod 恢复发送")
+			a.dev.ResetOutput(ctx)
+			a.eng.Notify()
+			a.api.Broadcast()
 		}
 
 		a.reconcileConfigIfDue(ctx, comp, pm, &lastReconcile)
@@ -512,12 +570,13 @@ func (a *app) applyPattern(id string) error {
 	return a.switchTheme(sc.Theme.ID, sc.Dynamic, false)
 }
 
-// setKBEffect 切换原厂键盘灯效。id < 0 表示回到主题的逐键配色。
+// setKBEffect 切换背光来源：原厂键盘灯效 id、device.EffectKeyboardOwn（背光归键盘
+// 自己），其余负数表示回到主题的逐键配色。
 func (a *app) setKBEffect(id int) error {
 	before := a.st.Snapshot().KBEffect
 	a.mu.Lock()
 	a.st.Update(func(st *store.Settings) {
-		if id < 0 {
+		if id < 0 && id != device.EffectKeyboardOwn {
 			st.KBEffect = nil
 		} else {
 			n := id
@@ -532,6 +591,11 @@ func (a *app) setKBEffect(id int) error {
 		a.st.Update(func(c *store.Settings) { c.KBEffect = before })
 		return err
 	}
+	if id == device.EffectKeyboardOwn && !a.hasKeyboardBackup() {
+		logf("没有键盘原配置的备份：如果背光停在 yogod 的推流画面，请在官方 HUB 里重设一次背光")
+	}
+	// 「背光归键盘自己」作用于所有场景，走输出参数而不是只改主题场景
+	a.applyOutput()
 	if sc == nil {
 		return nil
 	}
@@ -594,11 +658,26 @@ func exePath() string {
 // applyOutput 仅发布参数，不重建场景、不执行 HID IO。
 func (a *app) applyOutput() {
 	c := a.st.Snapshot()
-	a.eng.SetOutput(engine.Output{Cal: color.Calibration{Gain: c.Calib.Gain, Corr: c.Calib.Corr, Sat: c.Calib.Sat, EQL: c.Calib.EQL}, DotBright: c.Bright.Dot, KBBright: c.Bright.Keys, DotCalib: c.Calib.DotCalib, Enabled: engine.Channels{Matrix: c.Outputs.Dot, Keys: c.Outputs.Keys}, Rate: device.RateTier(c.RateTier)})
+	a.eng.SetOutput(engine.Output{Cal: color.Calibration{Gain: c.Calib.Gain, Corr: c.Calib.Corr, Sat: c.Calib.Sat, EQL: c.Calib.EQL}, DotBright: c.Bright.Dot, KBBright: c.Bright.Keys, DotCalib: c.Calib.DotCalib, Enabled: engine.Channels{Matrix: c.Outputs.Dot, Keys: c.Outputs.Keys}, Rate: device.RateTier(c.RateTier), KeysOwn: c.KBEffect != nil && *c.KBEffect == device.EffectKeyboardOwn})
 }
 
 func (a *app) controlScene(id string, comp *engine.CompanionScene) error {
 	a.controlMu.Lock()
 	defer a.controlMu.Unlock()
 	return a.switchScene(id, comp)
+}
+
+// knobAction 执行一次旋钮动作：在控制锁里选目标、更新选中状态；按下时出锁后再跳转 ——
+// 打开链接、切窗口可能被卡住的前台应用拖住，不能连带卡住控制台操作和 hook 上报。
+// 结果记下来广播给控制台，实体旋钮按下没切过去时页面上也看得到。
+func (a *app) knobAction(key sys.KnobKey) string {
+	a.controlMu.Lock()
+	note, t := a.knob.handle(key)
+	a.controlMu.Unlock()
+	if t != nil {
+		note = a.knob.jump(*t)
+	}
+	a.knob.last.Store(&knobNote{text: note, at: time.Now()})
+	a.api.Broadcast()
+	return note
 }

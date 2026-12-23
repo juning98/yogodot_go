@@ -347,3 +347,41 @@ func TestFailedModeCanReturnToPreviousTarget(t *testing.T) {
 		t.Fatal("old cached mode bypassed recovery")
 	}
 }
+
+// 背光归键盘自己时，即使场景想推背光（主题、番茄钟），也只出点阵。
+func TestKeysOwnRendersMatrixOnly(t *testing.T) {
+	sink := &testSink{}
+	e := NewWithSink(sink, Options{Tick: 5 * time.Millisecond})
+	o := DefaultOutput()
+	o.KeysOwn = true
+	e.SetOutput(o)
+	sc := &testScene{dynamic: true}
+	runTestEngine(t, e, sc)
+	eventually(t, func() bool { m, _, _, _ := sink.counts(); return m >= 3 })
+	_, k, _, attempts := sink.counts()
+	if k != 0 || attempts != 0 || sc.keys.Load() != 0 {
+		t.Fatalf("背光归键盘时仍渲染/发送了背光：sent=%d attempts=%d rendered=%d", k, attempts, sc.keys.Load())
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	for _, m := range sink.modes {
+		if m.Keys || !m.KeysOwn || m.Effect != -1 {
+			t.Fatalf("模式没有交出背光：%+v", m)
+		}
+	}
+}
+
+// 兼容 API（/kb/keys）按 Enabled 判断能不能推背光：背光归键盘时必须是 false。
+func TestEnabledHonoursKeysOwn(t *testing.T) {
+	e := NewWithSink(&testSink{}, Options{})
+	o := DefaultOutput()
+	e.SetOutput(o)
+	if !e.Enabled().Keys {
+		t.Fatal("默认应允许背光")
+	}
+	o.KeysOwn = true
+	e.SetOutput(o)
+	if e.Enabled().Keys {
+		t.Fatal("背光归键盘时 Enabled().Keys 必须为 false")
+	}
+}

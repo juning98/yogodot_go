@@ -73,7 +73,8 @@ type Config struct {
 	Mode string `json:"mode"`
 	// Dynamic 是"会动的主题"开关。
 	Dynamic bool `json:"dynamic"`
-	// KBEffect 是原厂内置键盘灯效的 id；nil 表示用主题的逐键配色。
+	// KBEffect 是原厂内置键盘灯效的 id；nil 表示用主题的逐键配色；
+	// -2 表示背光归键盘自己（官方 HUB 里设的灯效），yogod 只控制点阵。
 	// 用指针是为了把"没设置"和"设成 0（全灭）"分开 —— 老配置里没有这个字段，
 	// 读出来必须是 nil，不能默认成 0 把人的灯灭了。
 	KBEffect *int `json:"kb_effect,omitempty"`
@@ -100,6 +101,10 @@ type Config struct {
 	// IdleAgent 是伴侣场景空闲时显示的工具形状 id；
 	// 空串 = 跟随最近会话（没有会话或不认识时显示兜底宝石）。
 	IdleAgent string `json:"idle_agent"`
+
+	// CompanionFaces 把工具绑到一张脸上（工具 id → 形状 id），比如让 codex 显示
+	// DeepSeek 鲸。没绑定的工具用它自己的内置形状，不认识的用宝石。
+	CompanionFaces map[string]string `json:"companion_faces,omitempty"`
 }
 
 // Settings 将内存快照锁与串行落盘锁分开。
@@ -196,6 +201,13 @@ func (s *Settings) Snapshot() Config {
 	if c.KBEffect != nil {
 		id := *c.KBEffect
 		c.KBEffect = &id
+	}
+	if c.CompanionFaces != nil {
+		faces := make(map[string]string, len(c.CompanionFaces))
+		for k, v := range c.CompanionFaces {
+			faces[k] = v
+		}
+		c.CompanionFaces = faces
 	}
 	return c
 }

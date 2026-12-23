@@ -147,6 +147,18 @@ main{flex:0 1 auto;width:min(1120px,100%);min-width:0;margin:0 auto;padding:26px
 /* ── 伴侣 ── */
 .sess{display:flex;align-items:center;gap:14px;padding:13px 4px;border-bottom:1px solid var(--line)}
 .sess:last-child{border-bottom:none}
+.sess.ksel{background:var(--panel);border-radius:8px}
+.sess.ksel .nm::before{content:"◉ ";color:var(--wait)}
+.frow{display:flex;align-items:center;gap:14px;padding:10px 4px;border-bottom:1px solid var(--line)}
+.frow:last-child{border-bottom:none}
+.frow .fname{width:9.5em;flex:none;font:12.5px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.frow .fopts{display:flex;gap:8px;flex-wrap:wrap}
+.fopt{display:flex;flex-direction:column;align-items:center;gap:5px;padding:7px 9px;border:1.5px solid var(--line);border-radius:9px;background:var(--panel);cursor:pointer;font-size:11px;color:var(--dim)}
+.fopt:hover{border-color:var(--line2)}
+.fopt.sel{border-color:var(--ink);color:var(--ink)}
+.fopt .art{display:grid;grid-template-columns:repeat(6,6px);gap:1.5px}
+.fopt .art i{width:6px;height:6px;border-radius:1px;background:#ffffff0d}
+.sect.off{opacity:.42;pointer-events:none}
 .sess .sd{width:8px;height:8px;border-radius:50%;flex:none}
 .sess .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sess .agent{font:11.5px var(--mono);color:var(--dim);border:1px solid var(--line2);
@@ -210,7 +222,7 @@ main{flex:0 1 auto;width:min(1120px,100%);min-width:0;margin:0 auto;padding:26px
 .cleg .cl:hover{border-color:var(--line2);transform:translateY(-2px)}
 .tag{font:10.5px var(--mono);color:var(--info);border:1px solid #2c3a4a;border-radius:4px;
   padding:0 6px;line-height:17px;letter-spacing:.03em}
-.srcs{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding-top:14px}
+.srcs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;padding-top:14px}
 .src{position:relative;border:1.5px solid var(--line);border-radius:12px;padding:16px 18px;background:var(--panel);
   text-align:left;transition:border-color .15s}
 .src:hover{border-color:var(--line2)}
@@ -418,8 +430,24 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:13px}
     </div>
     <div class="sect">
       <h2>主题</h2>
-      <div class="sub">点阵屏用谁的形状报状态:内置三家各有一张脸,其余工具共用一颗宝石。点击切换并进入伴侣场景;键盘背光保持当前主题不动。</div>
+      <div class="sub">点阵屏用谁的形状报状态:内置五张脸(Claude Code、Claude 小人、Codex、OpenCode、DeepSeek 鲸),其余工具共用一颗宝石。点击切换并进入伴侣场景;键盘背光保持当前主题不动。</div>
       <div class="agal" id="agentGal"></div>
+    </div>
+    <div class="sect">
+      <h2>形状绑定</h2>
+      <div class="sub">给每个工具挑一张脸,比如让 Codex 显示 DeepSeek 鲸。没绑定的工具用自己的内置形状,不认识的用宝石。</div>
+      <div id="faceBind"></div>
+    </div>
+    <div class="sect">
+      <h2>旋钮</h2>
+      <div class="sub">先在官方 ATK HUB 里把旋钮的 左转 / 右转 / 按下 映射成下面任一套键。键位表只有 F1–F12 时,新建三个宏:按下 Left Ctrl、Left Alt、Left Win、F10(右转用 F9,按下用 F8),再按相反顺序逐个抬起,绑到旋钮上(macOS 和 Windows 用同一组宏);键位表里有 F18–F20 就直接映射 F18 / F19 / F20。转动:先在等你处理的会话(授权、提问、出错)之间切换,再到 Claude Code、Codex 等每个 Agent —— 没有会话在等时也能在它们之间切,点阵屏显示选中的那张脸;按下:跳到选中的会话,只选了 Agent 就打开它最近的会话或应用。下面三个按钮效果相同。</div>
+      <div class="codeblock" style="margin-top:10px"><span class="cmd">左转 = Ctrl+Alt+Win+F10 或 F18 · 右转 = Ctrl+Alt+Win+F9 或 F19 · 按下 = Ctrl+Alt+Win+F8 或 F20(macOS 上 Alt=Option、Win=⌘)</span></div>
+      <div class="btnrow" style="padding-top:12px">
+        <button class="btn" id="knobPrev">← 上一个</button>
+        <button class="btn" id="knobPress">跳转</button>
+        <button class="btn" id="knobNext">下一个 →</button>
+      </div>
+      <div id="knobNote" style="color:var(--dim);font-size:12px;padding-top:10px"></div>
     </div>
     <div class="sect">
       <h2>状态</h2>
@@ -461,6 +489,14 @@ details.adv summary{cursor:pointer;color:var(--dim);font-size:13px}
     </div>
 
     <div class="sect">
+      <h2>只控制点阵屏</h2>
+      <div class="sub">打开后 yogod 只管 6×6 点阵屏:背光、宏和按键全按你在官方 HUB 里的设置走。yogod 不写背光设置、不推背光帧,番茄钟 / 锁屏 / 离开 / 低电量也不碰背光。</div>
+      <div style="padding-top:12px">
+        <label class="output-toggle"><span aria-hidden="true"><span class="toggle-on">已开启</span><span class="toggle-off">已关闭</span></span><span class="toggle-control"><input type="checkbox" role="switch" id="dotOnly" aria-label="只控制点阵屏"><span class="toggle-track" aria-hidden="true"></span></span></label>
+      </div>
+    </div>
+
+    <div class="sect" id="srcSect">
       <h2>背光来源</h2>
       <div class="srcs">
         <button class="src" id="srcTheme">
@@ -674,9 +710,20 @@ const PHASE={idle:"未开始",focus:"专注中",break:"休息中",alert:"时间�
 let state=null, themes=[], themeIdx=0, pomoAt=0;
 
 /* ── 状态渲染 ── */
+let knobNoteAt=0,knobNoteTimer=0;
+function showKnobNote(text){
+  $("knobNote").textContent=text||"";
+  clearTimeout(knobNoteTimer);
+  knobNoteTimer=setTimeout(()=>{$("knobNote").textContent=""},4000);
+}
 function renderState(s){
   state=s;
   buildPrompt();
+  // 旋钮结果(实体旋钮按下也会推过来):只显示新的、10 秒内的
+  if(s.knobNoteAt&&s.knobNoteAt!==knobNoteAt){
+    knobNoteAt=s.knobNoteAt;
+    if(Date.now()-s.knobNoteAt<10000)showKnobNote(s.knobNote);
+  }
   $("verTag").textContent=s.version?"v"+s.version:"";
   // 顶栏设备状态(字段名与服务端 JSON 小驼峰一一对应)
   const awake=s.device.connected&&s.device.awake;
@@ -704,16 +751,22 @@ function renderState(s){
   document.querySelectorAll(".nav").forEach(el=>el.classList.toggle("running",el.dataset.page===s.scene));
   $("focusBtn").textContent=s.scene==="focus"?"退出专注":"进入专注";
   // 背光来源:固件灯效时背光不归我们推,键盘预览盖上说明
-  const fw=(s.kbEffect??-1)>=0;
-  $("keys").classList.toggle("fwmask",fw&&["theme","companion"].includes(s.scene)&&s.settings?.outputs?.keys!==false&&s.settings?.brightness?.keys!==0);
-  $("srcTheme").classList.toggle("sel",!fw);
+  const fw=(s.kbEffect??-1)>=0, own=s.kbEffect===-2;
+  $("keys").classList.toggle("fwmask",own||fw&&["theme","companion"].includes(s.scene)&&s.settings?.outputs?.keys!==false&&s.settings?.brightness?.keys!==0);
+  $("dotOnly").checked=own;
+  $("srcSect").classList.toggle("off",own);
+  $("srcTheme").classList.toggle("sel",!fw&&!own);
   $("srcFw").classList.toggle("sel",fw);
   $("fxArea").hidden=!fw;
+  // 背光归键盘自己时,背光开关和亮度不起作用
+  $("outKeys").disabled=own;$("brKb").disabled=own;
   document.querySelectorAll(".fx").forEach(b=>b.classList.toggle("sel",+b.dataset.id===s.kbEffect));
   // 番茄钟
   pomoAt=Date.now();renderPomo(s.pomodoro);
   // 会话
   renderSessions(s.sessions||[]);
+  const agKey=[...new Set((s.sessions||[]).map(r=>r.agent))].sort().join(",");
+  if(agKey!==faceAgentsKey){faceAgentsKey=agKey;buildFaces();}
 }
 function renderPomo(pm){
   const sec=Math.ceil(Math.max(0,pm.remainingMs||0)/1e9);
@@ -733,7 +786,7 @@ function renderSessions(list){
   }
   const DOT={busy:"var(--info)",wait:"var(--wait)",ask:"var(--wait)",done:"var(--ok)",error:"var(--bad)",idle:"var(--faint)"};
   for(const r of list){
-    const row=document.createElement("div");row.className="sess";
+    const row=document.createElement("div");row.className="sess"+(state&&state.knobSel===r.key?" ksel":"");
     const dot=document.createElement("span");dot.className="sd";
     dot.style.background=DOT[r.state]||"var(--faint)";
     dot.style.boxShadow="0 0 8px "+(DOT[r.state]||"#666")+"66";
@@ -758,7 +811,8 @@ function mini6(rows,color){
   const m=document.createElement("div");m.className="mini";
   for(const row of rows)for(const ch of row){
     const i=document.createElement("i");
-    if(ch==="b"||ch==="e")i.style.background=color;
+    if(ch==="b")i.style.background=color;
+    else if(ch==="e"||ch==="w")i.style.background="#FFFFFF";
     else if(ch==="p")i.style.background=color+"77";
     m.appendChild(i);
   }
@@ -847,10 +901,50 @@ async function loadAgents(){
     gal.appendChild(agentTile(a.id,a.art,a.name,a.id));
   }
   gal.appendChild(agentTile("generic",GEM_ART,"通用","没收录的工具"));
+  shapeList=[...d.agents.map(a=>[a.id,a.name,a.art]),["generic","宝石",GEM_ART]];
+  faces=d.faces||{};
+  buildFaces();
   markAgentSel();
   buildCompLegend();
   buildPrompt();
 }
+/* ── 伴侣:形状绑定(工具 → 脸) ── */
+let faces={},shapeList=[],faceAgentsKey="";
+function buildFaces(){
+  const box=$("faceBind");if(!box||!shapeList.length)return;box.innerHTML="";
+  const ids=new Set(["claude-code","codex","opencode",...Object.keys(faces),
+    ...((state&&state.sessions)||[]).map(r=>r.agent).filter(Boolean)]);
+  const own=id=>agentArts[id]||GEM_ART;
+  for(const ag of ids){
+    const row=document.createElement("div");row.className="frow";
+    const nm=document.createElement("div");nm.className="fname";nm.textContent=ag;nm.title=ag;
+    const opts=document.createElement("div");opts.className="fopts";
+    const cur=faces[ag]||"";
+    for(const[sid,label,art]of[["","自己的",own(ag)],...shapeList.filter(x=>x[0]!==ag)]){
+      const b=document.createElement("button");b.className="fopt"+(sid===cur?" sel":"");
+      b.appendChild(art6(art,"#EDEDE8"));
+      const t=document.createElement("span");t.textContent=label;b.appendChild(t);
+      b.onclick=()=>setFace(ag,sid);
+      opts.appendChild(b);
+    }
+    row.append(nm,opts);box.appendChild(row);
+  }
+}
+async function setFace(ag,sid){
+  const next={...faces};
+  if(sid)next[ag]=sid;else delete next[ag];
+  if(!await post("/api/settings",{companion_faces:next}))return;
+  faces=next;buildFaces();
+}
+/* ── 旋钮(F18/F19/F20、Ctrl+Alt+Win+F10/F9/F8 或页面按钮) ── */
+async function knob(action){
+  const r=await fetch("/api/knob",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action})});
+  const d=await r.json().catch(()=>({}));
+  showKnobNote(d.note);
+}
+$("knobPrev").onclick=()=>knob("prev");
+$("knobNext").onclick=()=>knob("next");
+$("knobPress").onclick=()=>knob("press");
 // 接入指令是自包含的:yogod 是什么、exe 在哪、怎么装、怎么验证,都写在里面 ——
 // 收到这段话的 Agent 不需要任何先验知识。
 let promptKey="";
@@ -1064,6 +1158,7 @@ $("focusBtn").onclick=()=>post("/api/scene",{id:state&&state.scene==="focus"?"th
 
 /* 键盘 */
 $("srcTheme").onclick=()=>post("/api/keyboard",{id:-1});
+$("dotOnly").onchange=e=>post("/api/keyboard",{id:e.target.checked?-2:-1});
 $("srcFw").onclick=()=>{
   const first=FX_GROUPS.rainbow[0];
   post("/api/keyboard",{id:state&&(state.kbEffect??-1)>=0?state.kbEffect:first});

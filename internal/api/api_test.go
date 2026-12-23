@@ -737,10 +737,10 @@ func TestAgentsListBuiltin(t *testing.T) {
 		} `json:"agents"`
 	}
 	decodeInto(t, rec, &list)
-	if len(list.Agents) != 3 || !list.Agents[0].Builtin {
-		t.Fatalf("应固定 3 个内置：%+v", list.Agents)
+	if len(list.Agents) != 5 || !list.Agents[0].Builtin {
+		t.Fatalf("应固定 5 个内置：%+v", list.Agents)
 	}
-	if list.Agents[0].ID != "claude-code" || list.Agents[1].ID != "codex" || list.Agents[2].ID != "opencode" {
+	if list.Agents[0].ID != "claude-code" || list.Agents[1].ID != "clawd" || list.Agents[2].ID != "codex" || list.Agents[3].ID != "opencode" || list.Agents[4].ID != "deepseek" {
 		t.Errorf("内置顺序应固定：%+v", list.Agents)
 	}
 
@@ -1135,5 +1135,45 @@ func TestPingSignature(t *testing.T) {
 	decodeInto(t, rec, &m)
 	if m["yogod"] != true {
 		t.Errorf("签名应为 yogod:true，实际 %v", m["yogod"])
+	}
+}
+
+// 形状绑定：工具名归一化后保存；不存在的形状拒绝；agents 列表带上鲸和当前绑定。
+func TestCompanionFacesSetting(t *testing.T) {
+	h := newHarness(t)
+	if rec := h.do(http.MethodPost, "/api/settings", map[string]any{"companion_faces": map[string]string{"codex": "nope"}}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("不存在的形状应 400，实际 %d", rec.Code)
+	}
+	rec := h.do(http.MethodPost, "/api/settings", map[string]any{"companion_faces": map[string]string{"Codex": "deepseek", "claude-code": "claude-code", "x": ""}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存绑定失败：%d %s", rec.Code, rec.Body.String())
+	}
+	got := h.set.Snapshot().CompanionFaces
+	if got["codex"] != "deepseek" || got["claude-code"] != "claude-code" || len(got) != 2 {
+		t.Fatalf("绑定保存不对：%v", got)
+	}
+	var out struct {
+		Agents []api.ThemeBrief  `json:"agents"`
+		Faces  map[string]string `json:"faces"`
+	}
+	decodeInto(t, h.do(http.MethodGet, "/api/agents", nil), &out)
+	whale := false
+	for _, a := range out.Agents {
+		if a.ID == "deepseek" {
+			whale = true
+		}
+	}
+	if !whale || out.Faces["codex"] != "deepseek" {
+		t.Fatalf("agents 列表缺鲸或缺绑定：%+v", out)
+	}
+}
+
+func TestKnobEndpoint(t *testing.T) {
+	h := newHarness(t)
+	if rec := h.do(http.MethodPost, "/api/knob", map[string]string{"action": "spin"}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("未知动作应 400，实际 %d", rec.Code)
+	}
+	if rec := h.do(http.MethodPost, "/api/knob", map[string]string{"action": "next"}); rec.Code != http.StatusNotImplemented {
+		t.Fatalf("没接旋钮时应 501，实际 %d", rec.Code)
 	}
 }

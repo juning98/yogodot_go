@@ -70,6 +70,8 @@ func OpenBrowser(url string) error {
 	if err != nil {
 		return err
 	}
+	// 打开的可能是深链接（claude://、codex://）：把切前台的权限让给被拉起的应用
+	allowForegroundHandoff()
 	r, _, callErr := procShellExecuteW.Call(0,
 		uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(u)), 0, 0, 1 /* SW_SHOWNORMAL */)
 	if r <= 32 {
