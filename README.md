@@ -9,23 +9,24 @@ Python 原项目：[yogodot](https://github.com/Wednesque/yogodot)
 
 ![yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊](docs/img/console-theme.png)
 
-> **[v1.2.0 · Windows 与 macOS，点阵独立控制](https://github.com/juning98/yogodot_go/releases/tag/v1.2.0)**
-> 保留 HUB 背光的同时让点阵显示编程进度，旋转旋钮就能选择会话。
+> **[v1.2.1 · Windows 外部应用独立运行，修复 Claude 会话跳转](https://github.com/juning98/yogodot_go/releases/tag/v1.2.1)**
+> 退出 yogod 后，Claude、Codex 和浏览器会继续运行。旋钮支持 Claude 普通 UUID 和桌面版 `local_` 编号。
 > 感谢 [@yinengy](https://github.com/yinengy) 贡献 [macOS 支持](https://github.com/juning98/yogodot_go/pull/1)和[点阵独立控制、旋钮与伴侣形象绑定](https://github.com/juning98/yogodot_go/pull/2)。
 
 ## 下载
 
-| 系统 | 下载 v1.2.0 | 启动方式 |
+| 系统 | 下载 v1.2.1 | 启动方式 |
 |---|---|---|
-| Windows 10 / 11 x64 | [Windows 免安装版](https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-windows-amd64.zip) | 解压后双击 `yogod.exe` |
-| macOS 13 及以上，Apple Silicon / Intel | [macOS 通用版](https://github.com/juning98/yogodot_go/releases/download/v1.2.0/yogod-v1.2.0-macos-universal.zip) | 将解压出的 `yogod.app` 移到「应用程序」并打开 |
+| Windows 10 / 11 x64 | [Windows 免安装版](https://github.com/juning98/yogodot_go/releases/download/v1.2.1/yogod-v1.2.1-windows-amd64.zip) | 解压后双击 `yogod.exe` |
+| macOS 13 及以上，Apple Silicon / Intel | [macOS 通用版](https://github.com/juning98/yogodot_go/releases/download/v1.2.1/yogod-v1.2.1-macos-universal.zip) | 将解压出的 `yogod.app` 移到「应用程序」并打开 |
 
 使用数据线或 2.4G 接收器连接 YOGO 75 PRO。蓝牙模式不开放灯控通道。
 启动后程序常驻 Windows 托盘或 macOS 菜单栏，自动打开[本地控制台](http://127.0.0.1:25264)。
 在「主题」页按 ← → 可以切换预览。要保留键盘自己的灯效，请在「键盘」页打开「只控制点阵屏」。
 
 Windows 程序未签名，Mac 应用为本地签名且未经 Apple 公证，首次运行可能出现系统提示。
-[发布页](https://github.com/juning98/yogodot_go/releases/latest)提供 SHA-256 校验文件。升级前先退出旧程序，保留原数据目录及备份。
+[发布页](https://github.com/juning98/yogodot_go/releases/latest)提供 SHA-256 校验文件。升级时保留原数据目录及备份。
+如果 Windows 任务管理器中仍有应用挂在旧版 yogod 下，请先保存工作并正常退出这些应用，再退出旧版 yogod。
 
 自启选项在托盘或菜单栏菜单中。Windows 数据位于 `%LOCALAPPDATA%\yogod`，macOS 数据位于
 `~/Library/Application Support/yogod`。Windows 便携模式请在 exe 旁放一个名为 `portable` 的空文件。
@@ -98,6 +99,10 @@ HUB 键位表只有 F1–F12 时，新建三个宏：按下 Left Ctrl、Left Alt
   没选就跳最该处理的那个。发完链接再把应用窗口切到前台：macOS 上窗口在别的桌面也会切过去；
   Windows 上优先识别 `claude.exe`、`codex.exe` 的主窗口，最小化的先还原。
   对由 `ChatGPT.exe` 承载的 Codex，还会核对安装包和窗口标题。
+  Windows 通过资源管理器打开会话链接和本地控制台。退出 yogod 后，Claude、Codex 和浏览器会继续运行。
+  Claude 的桌面会话编号（`local_…`）可以直接跳转。收到普通 UUID 时，yogod 会在按下旋钮时查找
+  Claude 和 Claude-3p 的本地会话元数据，用 `cliSessionId` 匹配唯一的桌面 `sessionId`。
+  未匹配、冲突或查找超时时沿用原编号。这个过程不读取 CLI 对话记录，不修改会话或 Hook 配置。
   控制台会区分已发起链接、已确认窗口切换和跳转失败。窗口切换成功也无法证明应用已经打开指定会话。
 
 托盘模式会尝试同时注册两套共六个全局热键。即使未配置旋钮，注册成功的键也不会再传给前台程序。
@@ -322,6 +327,7 @@ go test ./... -skip "TestLive|TestReadTimeout"
   服务端真发的 JSON 绑在一起，改任一边都会红。
 - **`internal/hid` / `internal/device` 有真机集成测试**：上面的离线命令跳过它们。单独验收设备时先退出常驻程序，再显式运行真机测试。
 - Windows 的 `TestLiveKnobRegistration` 会短暂注册全局热键。页面回归可执行 `node internal/api/testdata/console_state.mjs "Chrome 或 Edge 的可执行文件路径"`，使用独立的临时浏览器目录。
+- Windows 桌面可在 PowerShell 设置 `$env:YOGOD_TEST_DESKTOP='1'` 后运行 `go test -ldflags="-H windowsgui" -count=1 -run '^TestLiveExternalLink$' ./internal/sys`。测试会临时注册随机协议，检查链接内容、进程归属和启动器退出后的存活状态，结束时移除测试协议。
 - 伴侣有状态机测试（心跳/叩门/绽放的节奏曲线）和"不许泄漏正文"测试。
 
 ## 两条关键设计

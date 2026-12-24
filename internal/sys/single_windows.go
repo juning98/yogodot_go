@@ -9,10 +9,7 @@ import (
 	"unsafe"
 )
 
-var (
-	procCreateMutexW  = modk32.NewProc("CreateMutexW")
-	procShellExecuteW = procshell32.NewProc("ShellExecuteW")
-)
+var procCreateMutexW = modk32.NewProc("CreateMutexW")
 
 const errorAlreadyExists = 183
 
@@ -58,25 +55,4 @@ func (i *Instance) Close() {
 		syscall.CloseHandle(i.handle)
 		i.handle = 0
 	}
-}
-
-// OpenBrowser 用系统默认浏览器打开一个 URL。
-func OpenBrowser(url string) error {
-	op, err := syscall.UTF16PtrFromString("open")
-	if err != nil {
-		return err
-	}
-	u, err := syscall.UTF16PtrFromString(url)
-	if err != nil {
-		return err
-	}
-	r, _, _ := procShellExecuteW.Call(0,
-		uintptr(unsafe.Pointer(op)), uintptr(unsafe.Pointer(u)), 0, 0, 1 /* SW_SHOWNORMAL */)
-	if r <= 32 {
-		if r == 31 {
-			return fmt.Errorf("sys: 未注册此链接的协议处理程序")
-		}
-		return fmt.Errorf("sys: ShellExecute 失败（代码 %d）", r)
-	}
-	return nil
 }

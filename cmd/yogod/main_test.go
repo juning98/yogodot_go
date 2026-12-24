@@ -48,6 +48,23 @@ func TestConsoleAddrRoundtrip(t *testing.T) {
 	}
 }
 
+// 桌面返回错误时托盘可能已在退出。用 -race 检查异步回调与日志关闭的交错。
+func TestLogDuringShutdown(t *testing.T) {
+	dir := t.TempDir()
+	setupLogFile(dir)
+	logf("start")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		logf("desktop callback")
+	}()
+	closeLogFile()
+	<-done
+	if st, err := os.Stat(filepath.Join(dir, "yogod.log")); err != nil || st.Size() == 0 {
+		t.Fatalf("启动日志未写入: %v", err)
+	}
+}
+
 // 拓扑对比是集合语义：顺序变化不算变化，否则监视器会对着没变的拓扑空折腾。
 func TestSameStringsSetSemantics(t *testing.T) {
 	if !sameStrings([]string{"a", "b"}, []string{"b", "a"}) {

@@ -194,7 +194,9 @@ func TestJumpURL(t *testing.T) {
 		want string
 	}{
 		{agent.Session{Agent: "claude-code", SessionID: "claude-code:ca2a4df8-37ca"}, "claude://code/continue?session=ca2a4df8-37ca"},
+		{agent.Session{Agent: "claude-code", SessionID: "claude-code:a/b &问?+"}, "claude://code/continue?session=a%2Fb+%26%E9%97%AE%3F%2B"},
 		{agent.Session{Agent: "codex", SessionID: "codex:019b-thread"}, "codex://threads/019b-thread"},
+		{agent.Session{Agent: "codex", SessionID: "codex:t/1?x#片"}, "codex://threads/t%2F1%3Fx%23%E7%89%87"},
 		{agent.Session{Agent: "claude-code", SessionID: "claude-code:"}, "claude://code/needs-input"},
 		{agent.Session{Agent: "cursor", SessionID: "cursor:x"}, ""},
 		// 前缀不是自己的工具名：整段当原生 id
@@ -279,14 +281,16 @@ func TestKnobEndpointThroughHandler(t *testing.T) {
 			key := map[string]sys.KnobKey{"prev": sys.KnobPrev, "next": sys.KnobNext, "press": sys.KnobPress}[action]
 			return a.knobAction(key), nil
 		}})
+	var links []string
 	a.knob = &knob{
 		a:        a,
-		openLink: func(string) error { return nil },
+		openLink: func(link string) error { links = append(links, link); return nil },
 		activate: func(sys.App) (bool, error) { return true, nil },
-		launch:   func(sys.App) error { return nil },
+		launch:   func(sys.App) error { t.Error("已有会话链接，不应重复启动应用"); return nil },
 	}
 	h := a.api.Handler()
-	for _, action := range []string{"next", "press"} {
+	act := func(action string) {
+		t.Helper()
 		done := make(chan int, 1)
 		go func() {
 			rec := httptest.NewRecorder()
@@ -305,5 +309,18 @@ func TestKnobEndpointThroughHandler(t *testing.T) {
 			t.Fatalf("%s 之后控制锁没放开", action)
 		}
 		a.controlMu.Unlock()
+	}
+	act("next")
+	act("press") // 无会话时选中 Claude，打开最近一次会话。
+	ag.Apply(agent.Event{Name: agent.EvApprovalRequested, Agent: "claude-code", SessionID: "claude-code:c1", TurnID: "1", EventID: "e1"})
+	ag.Apply(agent.Event{Name: agent.EvUserMessage, Agent: "codex", SessionID: "codex:t1", TurnID: "2", EventID: "e2"})
+	act("next")
+	act("prev")
+	act("press") // 回到等待授权的 Claude 会话。
+	act("next")
+	act("press") // 按下后已清除选中状态，从 Claude 转到 Codex。
+	if len(links) != 3 || links[0] != "claude://code/continue?session=last" ||
+		links[1] != "claude://code/continue?session=c1" || links[2] != "codex://threads/t1" {
+		t.Fatalf("旋钮跳转链接不符：%v", links)
 	}
 }

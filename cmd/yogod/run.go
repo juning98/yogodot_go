@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/wednesque/yogod/internal/device"
@@ -77,9 +78,8 @@ func runEngine(ctx context.Context) error {
 	return nil
 }
 
-// logFile 非空时 logf 同时往文件里写一份 ——
-// 托盘后台运行没有终端,排查问题全靠 ~/.yogo/yogod.log。
-var logFile *os.File
+// 桌面调用可能在退出时才返回。os.File 支持并发写入和关闭，指针也需要同步。
+var logFile atomic.Pointer[os.File]
 
 // setupLogFile 打开日志文件（追加）;太大就先截断,不让它无限长。
 func setupLogFile(dir string) {
@@ -89,21 +89,20 @@ func setupLogFile(dir string) {
 		_ = os.Truncate(p, 0)
 	}
 	if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
-		logFile = f
+		logFile.Store(f)
 	}
 }
 
 func closeLogFile() {
-	if logFile != nil {
-		_ = logFile.Close()
-		logFile = nil
+	if f := logFile.Swap(nil); f != nil {
+		_ = f.Close()
 	}
 }
 
 func logf(format string, args ...any) {
 	line := fmt.Sprintf("%s  %s", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
-	if logFile != nil {
-		fmt.Fprintln(logFile, line)
+	if f := logFile.Load(); f != nil {
+		fmt.Fprintln(f, line)
 	}
 	// windowsgui 且无控制台时,这句静默失败,不影响运行
 	fmt.Println(line)

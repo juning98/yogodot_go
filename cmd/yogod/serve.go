@@ -90,12 +90,6 @@ func runServe(addr string, noTray, noConsole bool) error {
 	defer ln.Close()
 	writeConsoleAddr(a.dir, addr)
 
-	// 子进程挂进 Job Object：父进程一退，内核负责清理，不用 PowerShell 去杀
-	if job, err := sys.NewJob(); err == nil {
-		_ = job.Assign()
-		defer job.Close()
-	}
-
 	if a.st, err = store.Open(a.dir); err != nil {
 		return err
 	}
@@ -230,7 +224,8 @@ func runServe(addr string, noTray, noConsole bool) error {
 	}()
 	logf("控制台 http://%s", addr)
 	if !noConsole {
-		openConsole("http://" + addr)
+		// 桌面可能仍在登录初始化，打开浏览器不能阻塞托盘消息循环。
+		go openConsole("http://" + addr)
 	}
 
 	// ── 托盘（阻塞主线程的消息循环）──
@@ -642,7 +637,9 @@ func (a *app) pomodoroLoop(ctx context.Context) {
 }
 
 func openConsole(url string) {
-	_ = sys.OpenBrowser(url)
+	if err := sys.OpenBrowser(url); err != nil {
+		logf("打开控制台失败：%v", err)
+	}
 }
 
 // iconPath 返回托盘图标路径：内嵌图标落盘到数据目录,保证有 logo。

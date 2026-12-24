@@ -280,6 +280,10 @@ func (k *knob) jumpWhile(t knobTarget, current func() bool) string {
 		return fmt.Sprintf("不知道怎么打开 %s", t.agent)
 	}
 	if link != "" {
+		// Claude 的本地会话查找期间可能又转动了旋钮，或跳转已经超时。
+		if !current() {
+			return "选择已更新，已取消跳转"
+		}
 		if err := k.openLink(link); err != nil {
 			logf("旋钮跳转失败 %s：%v", t.agent, err)
 			return "跳转失败：" + err.Error()
@@ -349,7 +353,7 @@ func jumpURL(s agent.Session) string {
 		if raw == "" {
 			return "claude://code/needs-input"
 		}
-		return "claude://code/continue?session=" + url.QueryEscape(raw)
+		return "claude://code/continue?session=" + url.QueryEscape(claudeDesktopID(raw))
 	case "codex":
 		if raw == "" {
 			return "codex://"
