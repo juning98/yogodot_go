@@ -9,19 +9,20 @@ Python 原项目：[yogodot](https://github.com/Wednesque/yogodot)
 
 ![yogod 控制台：84 键背光与 6×6 点阵的实时预览，下方是主题画廊](docs/img/console-theme.png)
 
-> **[v1.2.1 · Windows 外部应用独立运行，修复 Claude 会话跳转](https://github.com/juning98/yogodot_go/releases/tag/v1.2.1)**
-> 退出 yogod 后，Claude、Codex 和浏览器会继续运行。旋钮支持 Claude 普通 UUID 和桌面版 `local_` 编号。
+> **[v1.2.2 · 未接键盘时静默启动](https://github.com/juning98/yogodot_go/releases/tag/v1.2.2)**
+> 开机时没检测到键盘或接收器，yogod 会在后台等待，不弹窗、不打开浏览器。接入后自动连接，无需重启。
 > 感谢 [@yinengy](https://github.com/yinengy) 贡献 [macOS 支持](https://github.com/juning98/yogodot_go/pull/1)和[点阵独立控制、旋钮与伴侣形象绑定](https://github.com/juning98/yogodot_go/pull/2)。
 
 ## 下载
 
-| 系统 | 下载 v1.2.1 | 启动方式 |
+| 系统 | 下载 v1.2.2 | 启动方式 |
 |---|---|---|
-| Windows 10 / 11 x64 | [Windows 免安装版](https://github.com/juning98/yogodot_go/releases/download/v1.2.1/yogod-v1.2.1-windows-amd64.zip) | 解压后双击 `yogod.exe` |
-| macOS 13 及以上，Apple Silicon / Intel | [macOS 通用版](https://github.com/juning98/yogodot_go/releases/download/v1.2.1/yogod-v1.2.1-macos-universal.zip) | 将解压出的 `yogod.app` 移到「应用程序」并打开 |
+| Windows 10 / 11 x64 | [Windows 免安装版](https://github.com/juning98/yogodot_go/releases/download/v1.2.2/yogod-v1.2.2-windows-amd64.zip) | 解压后双击 `yogod.exe` |
+| macOS 13 及以上，Apple Silicon / Intel | [macOS 通用版](https://github.com/juning98/yogodot_go/releases/download/v1.2.2/yogod-v1.2.2-macos-universal.zip) | 将解压出的 `yogod.app` 移到「应用程序」并打开 |
 
 使用数据线或 2.4G 接收器连接 YOGO 75 PRO。蓝牙模式不开放灯控通道。
-启动后程序常驻 Windows 托盘或 macOS 菜单栏，自动打开[本地控制台](http://127.0.0.1:25264)。
+双击启动时，若已接入键盘或接收器，程序会自动打开[本地控制台](http://127.0.0.1:25264)。
+也可以随时从 Windows 托盘或 macOS 菜单栏打开控制台。
 在「主题」页按 ← → 可以切换预览。要保留键盘自己的灯效，请在「键盘」页打开「只控制点阵屏」。
 
 Windows 程序未签名，Mac 应用为本地签名且未经 Apple 公证，首次运行可能出现系统提示。

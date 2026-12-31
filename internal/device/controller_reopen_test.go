@@ -83,6 +83,32 @@ func (p *portLink) Write(ctx context.Context, b []byte) error {
 	return nil
 }
 
+func TestNoDeviceAtStartupThenConnect(t *testing.T) {
+	ctx := context.Background()
+	c := &Controller{}
+	defer c.Close()
+	if err := c.selectPort(ctx, nil); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("empty enumeration: %v", err)
+	}
+	if err := c.ApplyMode(ctx, dotOnlyMode); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("apply while disconnected: %v", err)
+	}
+	if st := c.Status(); st.Connected || st.Awake || st.Power != nil {
+		t.Fatalf("unexpected offline status: %+v", st)
+	}
+
+	link := &portLink{replies: make(chan []byte, 32), closed: make(chan struct{}), active: &atomic.Bool{}}
+	link.active.Store(true)
+	c.dial = func(it hid.Interface) (deviceLink, hid.Interface, error) { return link, it, nil }
+	rx := hid.Interface{Path: "rx", Product: "YOGO Dongle"}
+	if err := command(c, ctx, func() error { return c.selectPort(ctx, []hid.Interface{rx}) }); err != nil {
+		t.Fatal(err)
+	}
+	if st := c.Status(); !st.Connected || !st.Awake || st.Wired || st.Error != "" {
+		t.Fatalf("receiver not ready: %+v", st)
+	}
+}
+
 func TestPortSelectionAndRecovery(t *testing.T) {
 	for _, order := range []string{"receiver-first", "wired-first", "all-sleeping"} {
 		t.Run(order, func(t *testing.T) {
@@ -151,7 +177,7 @@ func TestPortSelectionAndRecovery(t *testing.T) {
 				t.Fatal("reopened during HUB")
 			}
 			expirePause(c)
-			if err := selectPort([]hid.Interface{{Path: "bad"}}); err == nil || c.Awake() || c.Connected() {
+			if err := selectPort([]hid.Interface{{Path: "bad"}}); err == nil || errors.Is(err, ErrNoDevice) || c.Awake() || c.Connected() {
 				t.Fatal("old path gone")
 			}
 			if _, ok := c.Config(); ok || c.Status().Power != nil {
@@ -160,7 +186,7 @@ func TestPortSelectionAndRecovery(t *testing.T) {
 			if err := selectPort([]hid.Interface{wired}); err != nil || !c.Awake() {
 				t.Fatal("could not reopen")
 			}
-			if err := selectPort(nil); err == nil || c.Connected() {
+			if err := selectPort(nil); !errors.Is(err, ErrNoDevice) || c.Connected() {
 				t.Fatal("no interfaces")
 			}
 			for i := 0; i < 2; i++ {

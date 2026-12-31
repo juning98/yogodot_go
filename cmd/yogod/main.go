@@ -26,11 +26,11 @@ import (
 
 // version 是发布版本号。zip 文件名、控制台页脚、/api/state 都用它 ——
 // 改版本只动这一处。
-const version = "1.2.1"
+const version = "1.2.2"
 
 func main() {
 	// 双击启动（没有任何参数）等价于 `yogod serve`：
-	// 后台常驻 + 托盘图标 + 打开控制台,这是普通用户唯一该用的入口。
+	// 后台常驻，启动时已接入键盘或接收器才自动打开控制台。
 	args := os.Args[1:]
 	attached := false
 	if len(args) == 0 {

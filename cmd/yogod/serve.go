@@ -95,7 +95,11 @@ func runServe(addr string, noTray, noConsole bool) error {
 	}
 	logf("配置目录 %s", a.dir)
 
-	if a.dev, err = device.Open(ctx); err != nil {
+	a.dev, err = device.Open(ctx)
+	if errors.Is(err, device.ErrNoDevice) {
+		// 登录时 USB 设备可能还没就绪。保留控制器，交给 watchDevice 自动连接。
+		a.dev = &device.Controller{}
+	} else if err != nil {
 		return err
 	}
 	defer a.dev.Close()
@@ -111,10 +115,12 @@ func runServe(addr string, noTray, noConsole bool) error {
 	if a.st.TypingGuard {
 		a.startKeyHook()
 	}
-	// 推帧档位（默认/流畅/极速），热切换链路后依然生效
-
 	st := a.dev.Status()
-	logf("键盘 %q（%s）应答=%v", st.Product, wiredName(st.Wired), st.Awake)
+	if st.Connected {
+		logf("键盘 %q（%s）应答=%v", st.Product, wiredName(st.Wired), st.Awake)
+	} else {
+		logf("未检测到键盘或接收器，等待设备接入")
+	}
 
 	// ── 引擎 ──
 	a.eng = engine.New(a.dev, engine.Options{Tick: time.Second / 30, Typing: func() bool { return a.typingGuard.Load() && sys.RecentKeyInput(sys.TypingGuardMS) }})
@@ -223,7 +229,7 @@ func runServe(addr string, noTray, noConsole bool) error {
 		}
 	}()
 	logf("控制台 http://%s", addr)
-	if !noConsole {
+	if !noConsole && st.Connected {
 		// 桌面可能仍在登录初始化，打开浏览器不能阻塞托盘消息循环。
 		go openConsole("http://" + addr)
 	}
@@ -395,13 +401,14 @@ func (a *app) watchDevice(ctx context.Context, comp *engine.CompanionScene, pm *
 			continue
 		}
 		lastTry = time.Now()
-		oldWired, oldProduct := a.dev.Wired(), a.dev.Product()
 		if err := a.dev.Reopen(ctx); err != nil {
 			continue
 		}
-		if a.dev.Wired() != oldWired || a.dev.Product() != oldProduct {
+		if !st.Connected {
+			logf("键盘已连接：%s（%q）", wiredName(a.dev.Wired()), a.dev.Product())
+		} else if a.dev.Wired() != st.Wired || a.dev.Product() != st.Product {
 			logf("链路切换：%s → %s（%q）",
-				wiredName(oldWired), wiredName(a.dev.Wired()), a.dev.Product())
+				wiredName(st.Wired), wiredName(a.dev.Wired()), a.dev.Product())
 		}
 		if a.dev.Awake() {
 			a.eng.Notify()

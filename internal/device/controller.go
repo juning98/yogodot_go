@@ -47,6 +47,9 @@ const (
 // ErrNotConnected 表示设备不可用。
 var ErrNotConnected = errors.New("device: 未连接")
 
+// ErrNoDevice 表示枚举成功，但当前没有键盘或接收器的厂商口。
+var ErrNoDevice = fmt.Errorf("device: 没找到键盘或接收器（VID %04X, FF60/61）", hid.VID)
+
 // ErrShared 表示另一个程序（如官方 HUB）正在读写键盘配置：yogod 暂停发送，
 // 免得双方的回包串号 —— 拿错回包再写回配置，会把键盘配置写坏。
 // 只有不是自己发的读写配置回包才算「别的程序」，画面和电量的回包不参与判断。
@@ -275,7 +278,7 @@ func (c *Controller) selectPort(ctx context.Context, ifaces []hid.Interface) err
 		if err := c.detach(); err != nil {
 			return err
 		}
-		return fmt.Errorf("device: 没找到键盘或接收器（VID %04X, FF60/61）", hid.VID)
+		return ErrNoDevice
 	}
 	return fmt.Errorf("device: %d 个厂商口都打不开", len(ifaces))
 }
